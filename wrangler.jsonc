@@ -1,0 +1,43 @@
+// kereru on Cloudflare Workers. See docs/setup.md for deploying it.
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "kereru",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": true,
+	"preview_urls": false,
+	"send_metrics": false,
+	// Nothing is logged: no Workers Logs, no Logpush, no tail consumers.
+	"observability": { "enabled": false },
+	// Run near the origins, so that a connection per query is cheap
+	// (docs/decisions/0002, "Connections to the origin", option A).
+	"placement": { "mode": "smart" },
+	// The configuration, KERERU_CONFIG, is a secret, set with
+	// `npx wrangler secret put KERERU_CONFIG`: it names origin
+	// addresses, which stay out of the repository.
+	//
+	// Per client address, 600 queries a minute. namespace_id is any
+	// number unique within the account. Must agree with src/limits.ts.
+	"ratelimits": [
+		{
+			"name": "LIMITER",
+			"namespace_id": "1061",
+			"simple": { "limit": 600, "period": 60 }
+		}
+	],
+	// The service-wide hourly count, QUERIES_PER_HOUR in src/limits.ts.
+	// It holds the hour and a count in memory, and writes nothing.
+	"durable_objects": {
+		"bindings": [
+			{ "name": "QUERIES", "class_name": "QueryCounter" },
+			// One per origin server: its connectionsPerSecond limit.
+			{ "name": "ORIGINS", "class_name": "OriginLimiter" }
+		]
+	},
+	"migrations": [{ "tag": "v1",
+	    "new_sqlite_classes": ["QueryCounter", "OriginLimiter"] }],
+	// A query needs far less: this is a ceiling for bugs. Subrequests:
+	// one consent lookup, two origin tries, one counter report, one
+	// origin lease.
+	"limits": { "cpu_ms": 50, "subrequests": 8 }
+}

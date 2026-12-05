@@ -1,0 +1,83 @@
+# kereru: context for agents
+
+Read the [Strandkip conventions](https://github.com/strandkip/conventions)
+first. This file covers what is specific to kereru. The design is in
+[docs/decisions/0002-design.md](docs/decisions/0002-design.md); read it
+before changing behaviour.
+
+## What it is for
+
+A DoH lookaside server for experiments with
+draft-johani-dnsop-transport-signaling ("OOTS"), an individual draft
+whose authors are open to changes. kereru is a way to try ideas for the
+draft, so findings about the draft belong in the design's "Ideas for
+the draft" section. The maintainer works on DNS for a living: get
+flags, RCODEs, EDNS and padding right to the RFC.
+
+## Layout
+
+- `src/msg.ts`: the message code: walking a message, finding the
+  question and the OPT record, removing hop-by-hop options, padding,
+  answers kereru makes itself, TTLs, SVCB.
+- `src/config.ts`: the KERERU_CONFIG secret, checked strictly.
+- `src/consent.ts`: the `_dns` SVCB check and its cache.
+- `src/origin.ts`: forwarding to the origin and checking the answer
+  (option A, one connection per query).
+- `src/lease.ts`: the per-origin connection limit's token windows.
+- `src/app.ts`: HTTP: DoH, the pages, the limits, the order of checks.
+- `src/page.ts`: the description, HTML and text.
+- `src/net.ts`: the Workers transport, the only file that imports
+  `cloudflare:sockets`. `src/counter.ts`: the Durable Objects, the only
+  file that imports `cloudflare:workers`. The tests load neither.
+- `src/cloudflare.ts`: Cloudflare's prefixes, copied from korimako's
+  registry; no origin may be in them.
+- `test/helpers.ts`: building messages by hand, and a fake network.
+
+## Rules learnt so far
+
+- Pass the origin's bytes through. The only changes to an answer are
+  the ID, the three hop-by-hop options and padding. kereru builds an
+  answer itself only for: no consent (REFUSED, EDE 18), zone transfers
+  (REFUSED, EDE 18), the origin failing (SERVFAIL), the hourly ceiling
+  (SERVFAIL, EDE 23), a broken configuration (SERVFAIL). Anything else
+  the origin judges, malformed queries included.
+- Limits that say "slow down" are HTTP 429, not DNS answers (Joe, 5
+  December 2026): resolvers must not cache them or hold them against
+  the name server. The per-origin limit counts connections, not
+  queries, since the origin controls queries on its own connections.
+- Fail closed where a check protects someone else: no consent if the
+  resolver cannot be reached; 503 if the per-origin limiter cannot be.
+- Everything from the network is hostile. Functions in `msg.ts` that
+  read throw only `MessageError`; the ones that edit never throw and
+  return the input unchanged when they cannot walk it. The fuzzer holds
+  them to that, and found that a non-UTF-8 dohpath escaped as another
+  error.
+- From korimako: `connect()` cannot reach Cloudflare's own addresses,
+  and Workers send no UDP. A stateless Worker cannot share a socket
+  between requests, so pipelining to origins needs a Durable Object
+  (option B in the design).
+- The tests run under plain Node.js with type stripping: erasable
+  TypeScript only (no enums, namespaces or parameter properties), and
+  imports name the `.ts` file.
+- No runtime dependencies. Development dependencies are pinned exactly.
+- No real host names, origin addresses or keys in the repository: the
+  configuration is a Worker secret.
+
+## Not built yet
+
+- Option B, the pool of pipelined connections per origin, in a Durable
+  Object. The design describes it; the maintainer finds it the more
+  interesting part.
+- The DoH experiments in the design, each to be a flag per lookaside
+  name, off by default.
+- Comparing configured origin addresses with the live A and AAAA
+  records (`make check-config` only checks the file today).
+
+## Build and test
+
+    make test      # Node.js 22.6 or later, nothing else
+    npm ci && make check
+
+When adding tests, break the code on purpose and check that they
+notice; a mutant that loops for ever (a compression-pointer check
+weakened) shows as a hang, not a failure.

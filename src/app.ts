@@ -1,0 +1,254 @@
+/*
+ * Copyright (c) 2026 Joe Abley
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * Where any part of this software is not protected by copyright, the
+ * author claims no rights in it, and anyone may use, copy, modify and
+ * distribute it for any purpose without restriction. The disclaimer
+ * above applies to it too.
+ */
+
+/*
+ * HTTP: DoH at /dns-query (RFC 8484), the description everywhere else,
+ * and the limits.
+ */
+
+import { type Config, DOH_PATH, parseConfig } from "./config.ts";
+import { ConsentCache } from "./consent.ts";
+import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
+import { EDE_NETWORK_ERROR, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
+    RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
+    localAnswer, minTtl, pad, setId, stripHopByHop } from "./msg.ts";
+import { type Lease, Tokens } from "./lease.ts";
+import { OriginError, RateLimited, forward } from "./origin.ts";
+import { aboutHtml, aboutText, wantsHtml } from "./page.ts";
+import type { Transport } from "./transport.ts";
+
+interface RateLimit {
+	limit(o: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface Env {
+	KERERU_CONFIG?: string;
+	/* Absent in the tests and in wrangler dev without bindings. */
+	LIMITER?: RateLimit;
+	QUERIES?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { admit(n: number, limit: number):
+		    Promise<boolean> };
+	};
+	ORIGINS?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { lease(want: number, perSecond: number):
+		    Promise<Lease> };
+	};
+}
+
+/*
+ * What an isolate keeps between requests: the parsed configuration,
+ * the consent verdicts, and the service-wide count not yet reported.
+ * None of it is about any one query.
+ */
+export class State {
+	raw: string | undefined = undefined;
+	config: Config | undefined = undefined;
+	broken = false;
+	consent = new ConsentCache();
+	tokens = new Tokens();
+	unreported = 0;
+	closedUntil = 0;
+
+	load(env: Env): Config | undefined {
+		if (this.raw !== env.KERERU_CONFIG || (this.config === undefined &&
+		    !this.broken)) {
+			this.raw = env.KERERU_CONFIG;
+			try {
+				this.config = parseConfig(env.KERERU_CONFIG);
+				this.broken = false;
+			} catch {
+				this.config = undefined;
+				this.broken = true;
+			}
+			this.consent = new ConsentCache();
+		}
+		return this.config;
+	}
+}
+
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; " +
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function text(status: number, body: string, extra: HeadersInit = {}):
+    Response {
+	return new Response(body + "\n", { status, headers: {
+	    "content-type": "text/plain; charset=utf-8",
+	    "cache-control": "no-store", ...extra } });
+}
+
+function dns(body: Uint8Array, maxAge: number | null): Response {
+	return new Response(body, { headers: {
+	    "content-type": "application/dns-message",
+	    "cache-control": maxAge === null ? "no-store" :
+	    `max-age=${maxAge}` } });
+}
+
+/* base64url without padding (RFC 8484 section 4.1, RFC 4648 section 5). */
+export function fromBase64url(s: string): Uint8Array | undefined {
+	if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1)
+		return undefined;
+	const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") +
+	    "=".repeat((4 - s.length % 4) % 4));
+	return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+/*
+ * The service-wide ceiling: each isolate reports its count in batches,
+ * and closes for the rest of the hour if the counter says no.
+ */
+async function admitted(env: Env, st: State, now: number):
+    Promise<boolean> {
+	if (now < st.closedUntil)
+		return false;
+	if (++st.unreported < COUNT_BATCH || env.QUERIES === undefined)
+		return true;
+	const n = st.unreported;
+	st.unreported = 0;
+	try {
+		const ok = await env.QUERIES.get(env.QUERIES.idFromName("global"))
+		    .admit(n, QUERIES_PER_HOUR);
+		if (!ok)
+			st.closedUntil = (Math.floor(now / 3600000) + 1) * 3600000;
+		return ok;
+	} catch {
+		/* A counter that cannot be reached does not stop the service. */
+		return true;
+	}
+}
+
+async function answer(env: Env, st: State, t: Transport, host: string,
+    query: Uint8Array): Promise<Response> {
+	const cfg = st.config;
+	if (cfg === undefined)
+		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
+	const la = cfg.lookaside.get(host);
+	if (la === undefined)
+		return text(421, `${host} is not a lookaside name here`);
+	if (!(await admitted(env, st, t.now())))
+		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
+		    code: EDE_NETWORK_ERROR,
+		    text: "the service's hourly query limit is reached" } }),
+		    null);
+	const v = await st.consent.check(t, cfg, la);
+	if (!v.ok)
+		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
+		    code: EDE_PROHIBITED, text: v.reason } }), null);
+	let qtype: number | undefined;
+	try {
+		qtype = layout(query).qtype;
+	} catch {
+		/* The origin will answer FORMERR. */
+	}
+	if (qtype === T_AXFR || qtype === T_IXFR)
+		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
+		    code: EDE_PROHIBITED,
+		    text: "zone transfers are not offered by this lookaside" } }),
+		    null);
+	const o = env.ORIGINS;
+	const admit = o === undefined ? undefined : () => st.tokens.take(
+	    la.origin, la.connectionsPerSecond, t.now(), (origin, want, limit) =>
+	    o.get(o.idFromName(origin)).lease(want, limit));
+	const out = stripHopByHop(query);
+	let got: Uint8Array;
+	try {
+		got = await forward(t, la, out.message, admit);
+	} catch (e) {
+		/*
+		 * The origin's connection limit: a transport-level "slow
+		 * down", not a DNS answer, so that resolvers neither cache it
+		 * nor hold it against the name server. If the limiter itself
+		 * cannot be reached, fail closed: it protects the origin.
+		 */
+		if (e instanceof RateLimited)
+			return text(429, `${e.message}; try again in a second`,
+			    { "retry-after": "1" });
+		if (!(e instanceof OriginError))
+			return text(503, "the origin's connection limit cannot be " +
+			    "checked; try again shortly", { "retry-after": "1" });
+		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
+	}
+	let reply = setId(stripHopByHop(got).message, id(query));
+	if (out.padding)
+		reply = pad(reply);
+	return dns(reply, minTtl(reply));
+}
+
+export async function handleRequest(req: Request, env: Env, t: Transport,
+    st: State): Promise<Response> {
+	st.load(env);
+	const url = new URL(req.url);
+	const host = url.hostname.toLowerCase();
+	if (url.pathname === DOH_PATH) {
+		let query: Uint8Array | undefined;
+		if (req.method === "GET") {
+			const p = url.searchParams.get("dns");
+			if (p === null)
+				return text(400, "this is a DoH endpoint: send a DNS " +
+				    "query (RFC 8484); see / for what this is");
+			query = fromBase64url(p);
+			if (query === undefined)
+				return text(400, "the dns parameter is not base64url");
+		} else if (req.method === "POST") {
+			const ct = (req.headers.get("content-type") ?? "")
+			    .split(";")[0].trim().toLowerCase();
+			if (ct !== "application/dns-message")
+				return text(415, "send application/dns-message");
+			if (Number(req.headers.get("content-length") ?? "0") >
+			    MAX_MESSAGE)
+				return text(413, "a DNS message is at most 65535 octets");
+			query = new Uint8Array(await req.arrayBuffer());
+		} else {
+			return text(405, "use GET or POST", { allow: "GET, POST" });
+		}
+		if (query.length > MAX_MESSAGE)
+			return text(413, "a DNS message is at most 65535 octets");
+		if (query.length < HEADER || isResponse(query))
+			return text(400, "not a DNS query");
+		if (env.LIMITER !== undefined) {
+			const key = req.headers.get("cf-connecting-ip") ?? "unknown";
+			if (!(await env.LIMITER.limit({ key })).success)
+				return text(429, "rate limit exceeded; try again in a " +
+				    "minute", { "retry-after": "60" });
+		}
+		return answer(env, st, t, host, query);
+	}
+	if (url.pathname !== "/" && url.pathname !== "/llms.txt")
+		return text(404, "not found; see / for what this is");
+	if (req.method !== "GET" && req.method !== "HEAD")
+		return text(405, "use GET", { allow: "GET, HEAD" });
+	const la = st.config?.lookaside.get(host);
+	const about = { host, lookaside: la, contact: st.config?.contact ??
+	    "jabley@strandkip.nl", broken: st.broken,
+	    consent: la === undefined ? undefined : st.consent.last(host) };
+	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
+	const headers: Record<string, string> = {
+		"content-type": html ? "text/html; charset=utf-8" :
+		    "text/plain; charset=utf-8",
+		"cache-control": "no-store",
+		"vary": "Accept",
+	};
+	if (html)
+		headers["content-security-policy"] = CSP;
+	return new Response(req.method === "HEAD" ? null :
+	    html ? aboutHtml(about) : aboutText(about), { headers });
+}
