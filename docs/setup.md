@@ -1,0 +1,47 @@
+# Deploying kereru
+
+kereru runs on Cloudflare Workers, on an account with Workers Paid
+(Durable Objects need it). Every step below is done once.
+
+1. **The Worker.** In the Cloudflare dashboard, Workers & Pages,
+   create a Worker named `kereru` (the Hello World template will do; the
+   first deploy replaces it). Under its Settings, Builds, "API token
+   for external CI/CD", create a token scoped to that Worker.
+2. **GitHub secrets.** In github.com/strandkip/kereru, Settings,
+   Secrets and variables, Actions, add `CLOUDFLARE_API_TOKEN` (the
+   token) and `CLOUDFLARE_ACCOUNT_ID` (on the Worker's overview page).
+   The deploy job in `.github/workflows/ci.yml` is commented out until
+   then; uncomment it in the same pull request that relies on it.
+3. **The configuration.** Write it in a file outside the repository,
+   check it with `make check-config CONFIG=that-file.json`, then
+   `npx wrangler secret put KERERU_CONFIG < that-file.json`. Its form,
+   with placeholder names and addresses:
+
+       {
+         "lookaside": {
+           "doh.example.net": {
+             "origin": "ns1.example.org",
+             "addresses": ["192.0.2.53", "2001:db8::53"],
+             "connectionsPerSecond": 100,
+             "requireValidation": false
+           }
+         },
+         "resolver": "https://cloudflare-dns.com/dns-query",
+         "contact": "hostmaster@example.org"
+       }
+
+   `contact` is the address the pages give for problems.
+   `resolver`, `connectionsPerSecond` and `requireValidation` may be
+   left out; those are the defaults. Origin addresses may not be
+   Cloudflare's, and ports are 53, or 1024 and up.
+4. **Each lookaside name** is a custom domain on the Worker: Settings,
+   Domains & Routes, Add, Custom domain. The zone may be on any plan.
+   Enable HTTP/3 on the zone (Speed, Optimization, Protocol).
+5. **Consent.** The origin's operator publishes the SVCB record the
+   front page shows, at `_dns.<origin>`. Until it is found, every query
+   gets REFUSED, and the front page says why.
+6. **A billing notification** for Workers and Durable Objects usage,
+   under Notifications, since Cloudflare has no spending cap.
+
+Try it with a DoH client, for example `kdig @doh.example.net +https
+example.org SOA`.

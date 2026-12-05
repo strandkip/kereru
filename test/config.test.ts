@@ -1,0 +1,150 @@
+/*
+ * Copyright (c) 2026 Joe Abley
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * Where any part of this software is not protected by copyright, the
+ * author claims no rights in it, and anyone may use, copy, modify and
+ * distribute it for any purpose without restriction. The disclaimer
+ * above applies to it too.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ConfigError, parseAddress, parseConfig } from "../src/config.ts";
+import { Tokens, Window, batchFor } from "../src/lease.ts";
+
+const good = {
+	lookaside: {
+		"Doh.Example.net": {
+			origin: "ns1.example.org",
+			addresses: ["192.0.2.53", "[2001:db8::53]:5353"],
+		},
+	},
+	contact: "hostmaster@example.org",
+};
+
+test("a good configuration parses, with defaults filled in", () => {
+	const c = parseConfig(JSON.stringify(good));
+	assert.equal(c.resolver, "https://cloudflare-dns.com/dns-query");
+	const la = c.lookaside.get("doh.example.net");
+	assert.ok(la !== undefined);
+	assert.equal(la.origin, "ns1.example.org.");
+	assert.deepEqual(la.addresses, [{ address: "192.0.2.53", port: 53 },
+	    { address: "2001:db8::53", port: 5353 }]);
+	assert.equal(la.dohpath, "/dns-query{?dns}");
+	assert.equal(la.requireValidation, false);
+	assert.equal(la.connectionsPerSecond, 100);
+});
+
+test("bad configurations are refused, with a reason", () => {
+	const bad = (patch: (j: any) => void, why: RegExp) => {
+		const j = JSON.parse(JSON.stringify(good));
+		patch(j);
+		assert.throws(() => parseConfig(JSON.stringify(j)),
+		    (e: unknown) => e instanceof ConfigError && why.test(e.message));
+	};
+	assert.throws(() => parseConfig(undefined), ConfigError);
+	assert.throws(() => parseConfig("{"), ConfigError);
+	bad((j) => { j.extra = 1; }, /unknown key "extra"/);
+	bad((j) => { j.lookaside["Doh.Example.net"].port = 1; },
+	    /unknown key "port"/);
+	bad((j) => { j.resolver = "http://dns.example/dns-query"; }, /https/);
+	bad((j) => { j.resolver = "https://u:p@dns.example/"; }, /credentials/);
+	bad((j) => { j.resolver = "https://dns.example:8443/"; }, /443/);
+	bad((j) => { delete j.contact; }, /contact/);
+	bad((j) => { j.lookaside = {}; }, /at least one/);
+	bad((j) => { j.lookaside = { "not a host": j.lookaside["Doh.Example.net"] };
+	    }, /not a host name/);
+	bad((j) => { j.lookaside["Doh.Example.net"].addresses = []; },
+	    /addresses/);
+	bad((j) => { j.lookaside["Doh.Example.net"].addresses = ["ns1"]; },
+	    /not an IPv4/);
+	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
+	    ["192.0.2.1:22"]; }, /port/);
+	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
+	    ["104.16.1.1"]; }, /Cloudflare/);
+	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
+	    ["2606:4700::1111"]; }, /Cloudflare/);
+	bad((j) => { j.lookaside["Doh.Example.net"].dohpath = "/q{?dns}"; },
+	    /dohpath/);
+	bad((j) => { j.lookaside["Doh.Example.net"].requireValidation = 1; },
+	    /requireValidation/);
+	bad((j) => { j.lookaside["Doh.Example.net"].connectionsPerSecond = 0; },
+	    /connectionsPerSecond/);
+	bad((j) => { j.lookaside["Doh.Example.net"].connectionsPerSecond = 1.5;
+	    }, /connectionsPerSecond/);
+	bad((j) => {
+		j.lookaside["doh2.example.net"] = { ...j.lookaside["Doh.Example.net"],
+		    connectionsPerSecond: 7 };
+	}, /one origin, one limit/);
+	bad((j) => { j.lookaside["doh.example.net"] =
+	    j.lookaside["Doh.Example.net"]; }, /listed twice/);
+});
+
+test("addresses: forms, ports and the ones that are not addresses", () => {
+	assert.deepEqual(parseAddress("192.0.2.1:1024"),
+	    { address: "192.0.2.1", port: 1024 });
+	assert.deepEqual(parseAddress("2001:DB8::1"),
+	    { address: "2001:db8::1", port: 53 });
+	assert.deepEqual(parseAddress("[::1]"), { address: "::1", port: 53 });
+	for (const a of ["256.0.0.1", "1.2.3", "01.2.3.4", "1::2::3",
+	    "1:2:3:4:5:6:7:8:9", "[192.0.2.1]x", "192.0.2.1:0", "192.0.2.1:65536",
+	    "[2001:db8::1]:80", "g::1"])
+		assert.throws(() => parseAddress(a), ConfigError, a);
+});
+
+test("a window never grants more than the limit in a second", () => {
+	const w = new Window();
+	const t = 1_000_000_000_250;
+	assert.deepEqual(w.lease(t, 10, 25), { granted: 10, validMs: 750 });
+	assert.equal(w.lease(t + 1, 10, 25).granted, 10);
+	assert.equal(w.lease(t + 2, 10, 25).granted, 5);
+	assert.equal(w.lease(t + 3, 10, 25).granted, 0);
+	assert.equal(w.lease(t + 750, 10, 25).granted, 10);	/* next second */
+	assert.equal(batchFor(1), 1);
+	assert.equal(batchFor(100), 5);
+	assert.equal(batchFor(100000), 10);
+});
+
+test("an isolate spends its batch, then asks again", async () => {
+	const w = new Window();
+	let asked = 0, now = 1_000_000_000_000;
+	const leaser = async (_o: string, want: number, limit: number) => {
+		asked++;
+		return w.lease(now, want, limit);
+	};
+	const tk = new Tokens();
+	let ok = 0;
+	for (let i = 0; i < 30; i++)
+		if (await tk.take("ns1.example.org.", 20, now, leaser))
+			ok++;
+	assert.equal(ok, 20);
+	/* 20 granted one at a time (batch 1), then refusals. */
+	assert.equal(asked, 30);
+	now += 1000;
+	assert.equal(await tk.take("ns1.example.org.", 20, now, leaser), true);
+	/* Tokens lapse with the window. */
+	const t2 = new Tokens();
+	const w2 = new Window();
+	let n = 0;
+	const l2 = async (_o: string, want: number, limit: number) => {
+		n++;
+		return w2.lease(now, want, limit);
+	};
+	assert.equal(await t2.take("o.", 200, now, l2), true);	/* batch 10 */
+	assert.equal(await t2.take("o.", 200, now, l2), true);
+	assert.equal(n, 1);
+	assert.equal(await t2.take("o.", 200, now + 1000, l2), true);
+	assert.equal(n, 2);
+});
