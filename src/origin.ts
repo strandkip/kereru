@@ -104,8 +104,8 @@ function shuffled(a: Address[], t: Transport): Address[] {
 export type Send = (a: Address, query: Uint8Array) => Promise<Uint8Array>;
 
 /* Option A: a new connection for every query. */
-export function perQuery(t: Transport, admit: Admit = async () => true):
-    Send {
+export function perQuery(t: Transport, admit: Admit = async () => true,
+    onConnect: () => void = () => {}): Send {
 	return async (a, query) => {
 		if (open >= ORIGIN_CONNECTIONS)
 			throw new OriginError("too many origin connections");
@@ -113,6 +113,7 @@ export function perQuery(t: Transport, admit: Admit = async () => true):
 			throw new RateLimited("the origin's connection limit is " +
 			    "reached");
 		const sent = setId(query, t.random16());
+		onConnect();
 		open++;
 		let got: Uint8Array;
 		try {

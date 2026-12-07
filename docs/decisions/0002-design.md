@@ -453,8 +453,13 @@ remains is protecting the origin, and the bill:
 ## No logs
 
 - `observability.enabled: false`; no `console` calls in the code; no
-  tail consumers, no Logpush, no Analytics Engine, no KV, D1 or Durable
-  Object storage writes.
+  tail consumers, no Logpush, no Analytics Engine, no KV or D1.
+- One exception, agreed with Joe on 7 December 2026: a History object
+  keeps per-minute totals in its Durable Object storage for a week,
+  for the front page's graphs. For each lookaside name, the queries it
+  took; for each origin, the queries sent to it and the connections
+  they went over. Never a client's address, never a name asked about,
+  nothing per query.
 - The rate limiter and the counter hold counts: per address for at
   most a minute, and one hourly total. The pool holds queries only
   while they are in flight.

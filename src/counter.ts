@@ -32,6 +32,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Env, PoolCall, PoolResult } from "./app.ts";
+import { Batch, FLUSH_MS, HISTORY_DAYS, type Row, type View, originSeries,
+    view } from "./history.ts";
 import { type Lease, Tokens, Window } from "./lease.ts";
 import { poolDial } from "./net.ts";
 import { Pool, PoolError, type PoolStats } from "./pool.ts";
@@ -69,12 +71,45 @@ export class OriginLimiter extends DurableObject {
  * pool of pipelined sessions (option B, pool.ts). Sockets opened here
  * outlive the request that opened them, which is the point; each keeps
  * the object alive for at most 15 minutes, and the pool drains sessions
- * well before that. Nothing is written to storage.
+ * well before that. Nothing is written to its own storage; it reports
+ * its origin's connections and queries to History, in batches.
  */
 export class OriginPool extends DurableObject<Env> {
 	private pool: Pool | undefined;
 	private key = "";
 	private tokens = new Tokens();
+	private batch = new Batch();
+	private reported = { opened: 0, queries: 0 };
+	private flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/*
+	 * Moves what the pool has counted since the last report into the
+	 * batch, and sends the batch to History when it is due; while
+	 * anything is left unsent, tries again a second later.
+	 */
+	private report(origin: string): void {
+		const s = this.pool?.stats();
+		if (s !== undefined) {
+			const c = { connections: s.opened - this.reported.opened,
+			    originQueries: s.queries - this.reported.queries };
+			if (c.connections > 0 || c.originQueries > 0)
+				this.batch.add(originSeries(origin), Date.now(), c);
+			this.reported = { opened: s.opened, queries: s.queries };
+		}
+		this.send(this.batch.take(Date.now()));
+		if (this.flushTimer === undefined)
+			this.flushTimer = setTimeout(() => {
+				this.flushTimer = undefined;
+				this.send(this.batch.take(Date.now(), true));
+			}, FLUSH_MS);
+	}
+
+	private send(rows: Row[] | undefined): void {
+		const h = this.env.HISTORY;
+		if (rows === undefined || h === undefined)
+			return;
+		h.get(h.idFromName("history")).add(rows).catch(() => {});
+	}
 
 	/* For the front page; undefined until this object has had a query. */
 	async stats(): Promise<PoolStats | undefined> {
@@ -91,6 +126,7 @@ export class OriginPool extends DurableObject<Env> {
 			    Date.now(), (origin, want, limit) =>
 			    limiter.get(limiter.idFromName(origin)).lease(want, limit));
 			this.key = key;
+			this.reported = { opened: 0, queries: 0 };
 			this.pool = new Pool(address, port, poolDial, {
 				now: () => Date.now(),
 				set: (ms, f) => setTimeout(f, ms),
@@ -105,6 +141,63 @@ export class OriginPool extends DurableObject<Env> {
 			return e instanceof PoolError ?
 			    { ok: false, kind: e.kind, why: e.message } :
 			    { ok: false, kind: "origin", why: String(e) };
+		} finally {
+			this.report(o.origin);
 		}
+	}
+}
+
+/*
+ * The one History object: per-minute totals for each lookaside name
+ * and each origin, kept for HISTORY_DAYS in its SQLite storage. Counts
+ * only; no address, no name asked about, nothing per query.
+ */
+export class History extends DurableObject<Env> {
+	private lastPrune = 0;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS counts (" +
+		    "series TEXT NOT NULL, minute INTEGER NOT NULL, " +
+		    "queries INTEGER NOT NULL DEFAULT 0, " +
+		    "origin_queries INTEGER NOT NULL DEFAULT 0, " +
+		    "connections INTEGER NOT NULL DEFAULT 0, " +
+		    "PRIMARY KEY (series, minute))");
+	}
+
+	async add(rows: Row[]): Promise<void> {
+		const sql = this.ctx.storage.sql;
+		for (const r of rows.slice(0, 1000)) {
+			if (typeof r.series !== "string" || r.series.length > 300 ||
+			    !Number.isInteger(r.minute))
+				continue;
+			sql.exec("INSERT INTO counts (series, minute, queries, " +
+			    "origin_queries, connections) VALUES (?, ?, ?, ?, ?) " +
+			    "ON CONFLICT (series, minute) DO UPDATE SET " +
+			    "queries = queries + excluded.queries, " +
+			    "origin_queries = origin_queries + excluded.origin_queries, " +
+			    "connections = connections + excluded.connections",
+			    r.series, r.minute, r.queries | 0, r.originQueries | 0,
+			    r.connections | 0);
+		}
+		const now = Math.floor(Date.now() / 60_000);
+		if (now - this.lastPrune >= 60) {
+			this.lastPrune = now;
+			sql.exec("DELETE FROM counts WHERE minute < ?",
+			    now - HISTORY_DAYS * 1440);
+		}
+	}
+
+	async view(lookaside: string, origin: string): Promise<View> {
+		const now = Math.floor(Date.now() / 60_000);
+		const rows = this.ctx.storage.sql.exec<{ series: string;
+		    minute: number; queries: number; origin_queries: number;
+		    connections: number }>("SELECT series, minute, queries, " +
+		    "origin_queries, connections FROM counts WHERE series IN " +
+		    "(?, ?) AND minute > ?", lookaside, origin,
+		    now - HISTORY_DAYS * 1440).toArray().map((r) => ({
+		    series: r.series, minute: r.minute, queries: r.queries,
+		    originQueries: r.origin_queries, connections: r.connections }));
+		return view(rows, lookaside, origin, now);
 	}
 }
