@@ -21,10 +21,11 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Env, State, fromBase64url, handleRequest } from
-    "../src/app.ts";
+import { type Env, type PoolCall, type PoolResult, State, fromBase64url,
+    handleRequest } from "../src/app.ts";
 import { Window } from "../src/lease.ts";
-import { O_COOKIE, O_EDE, O_PADDING, layout, options } from "../src/msg.ts";
+import { O_COOKIE, O_EDE, O_PADDING, layout, options, setId } from
+    "../src/msg.ts";
 import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
     "./helpers.ts";
 
@@ -392,4 +393,82 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
 	assert.match(other, /is not a lookaside name/);
 	assert.equal((await get("/", { method: "HEAD" })).body, null);
+});
+
+test("with a pool, queries go through the address's pool object", async () => {
+	const pooled = JSON.stringify({ lookaside: { [HOST]: {
+	    origin: "ns1.example.org", addresses: ["192.0.2.53"],
+	    connectionsPerSecond: 3, pool: { shards: 2, sessions: 3,
+	    perSession: 9 } } }, contact: "hostmaster@example.org" });
+	const calls: { name: unknown; address: string; port: number;
+	    q: Uint8Array; o: PoolCall }[] = [];
+	let result = (q: Uint8Array): PoolResult => ({ ok: true,
+	    answer: setId(reply(q, { additional: [opt([[O_COOKIE,
+	    Array(16).fill(2)]])] }), 0x4242) });
+	let reachable = true;
+	const POOLS: Env["POOLS"] = {
+		idFromName: (n: string) => n,
+		get: (name: unknown) => ({ query: async (address: string,
+		    port: number, q: Uint8Array, o: PoolCall) => {
+			if (!reachable)
+				throw new Error("no pool object");
+			calls.push({ name, address, port, q, o });
+			return result(q);
+		} }),
+	};
+	const s = setup({ config: pooled, env: { POOLS } });
+	const r = await s.post(msg({ id: 0x0707,
+	    additional: [opt([[O_COOKIE, Array(8).fill(1)]])] }));
+	assert.equal(r.status, 200);
+	assert.equal(s.net.sent.length, 0);
+	assert.equal(calls.length, 1);
+	assert.match(String(calls[0].name), /^pool:192\.0\.2\.53:53:[01]$/);
+	assert.equal(calls[0].address, "192.0.2.53");
+	assert.equal(calls[0].port, 53);
+	assert.deepEqual(calls[0].o, { origin: "ns1.example.org.",
+	    connectionsPerSecond: 3, sessions: 3, perSession: 9 });
+	/* The pool gets the query with hop-by-hop options gone ... */
+	assert.equal(hex(calls[0].q.subarray(2)), hex(msg({
+	    additional: [opt([])] }).subarray(2)));
+	/* ... and the client gets its own ID back, the origin's cookie gone. */
+	const a = await body(r);
+	assert.equal(hex(a.subarray(0, 2)), "0707");
+	assert.deepEqual(options(a, layout(a).opt!), []);
+	/* Both shards get used. */
+	for (let i = 0; i < 20; i++)
+		await s.post(msg({}));
+	assert.equal(new Set(calls.map((c) => c.name)).size, 2);
+
+	/* What the pool says maps to answers. */
+	result = () => ({ ok: false, kind: "rate", why: "limit" });
+	assert.equal((await s.post(msg({}))).status, 429);
+	result = () => ({ ok: false, kind: "limiter", why: "no DO" });
+	assert.equal((await s.post(msg({}))).status, 503);
+	result = () => ({ ok: false, kind: "busy", why: "full" });
+	let rr2 = await s.post(msg({}));
+	assert.equal(rr2.status, 200);
+	assert.equal((await body(rr2))[3] & 0x0f, 2);
+	result = () => ({ ok: false, kind: "origin", why: "reset" });
+	rr2 = await s.post(msg({}));
+	assert.equal((await body(rr2))[3] & 0x0f, 2);
+	assert.equal(s.net.sent.length, 0);
+
+	/* An unreachable pool object: a connection of our own instead. */
+	reachable = false;
+	const before = calls.length;
+	const r3 = await s.post(msg({}));
+	assert.equal(r3.status, 200);
+	assert.equal((await body(r3))[3] & 0x0f, 0);
+	assert.equal(s.net.sent.length, 1);
+	assert.equal(calls.length, before);
+});
+
+test("without a pool in the configuration, the pool objects go unused",
+    async () => {
+	const s = setup({ env: { POOLS: { idFromName: (n: string) => n,
+	    get: () => ({ query: async () => {
+		throw new Error("not to be called");
+	    } }) } } });
+	assert.equal((await s.post(msg({}))).status, 200);
+	assert.equal(s.net.sent.length, 1);
 });

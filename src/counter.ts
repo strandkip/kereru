@@ -31,7 +31,10 @@
  */
 
 import { DurableObject } from "cloudflare:workers";
-import { type Lease, Window } from "./lease.ts";
+import type { Env, PoolCall, PoolResult } from "./app.ts";
+import { type Lease, Tokens, Window } from "./lease.ts";
+import { poolDial } from "./net.ts";
+import { Pool, PoolError } from "./pool.ts";
 
 export class QueryCounter extends DurableObject {
 	private hour = 0;
@@ -58,5 +61,45 @@ export class OriginLimiter extends DurableObject {
 
 	async lease(want: number, perSecond: number): Promise<Lease> {
 		return this.window.lease(Date.now(), want, perSecond);
+	}
+}
+
+/*
+ * One per origin address and shard, named pool:ADDRESS:PORT:N: the
+ * pool of pipelined sessions (option B, pool.ts). Sockets opened here
+ * outlive the request that opened them, which is the point; each keeps
+ * the object alive for at most 15 minutes, and the pool drains sessions
+ * well before that. Nothing is written to storage.
+ */
+export class OriginPool extends DurableObject<Env> {
+	private pool: Pool | undefined;
+	private key = "";
+	private tokens = new Tokens();
+
+	async query(address: string, port: number, q: Uint8Array,
+	    o: PoolCall): Promise<PoolResult> {
+		const key = `${address}:${port}:${o.sessions}:${o.perSession}`;
+		if (this.pool === undefined || key !== this.key) {
+			const limiter = this.env.ORIGINS;
+			const admit = limiter === undefined ? undefined :
+			    () => this.tokens.take(o.origin, o.connectionsPerSecond,
+			    Date.now(), (origin, want, limit) =>
+			    limiter.get(limiter.idFromName(origin)).lease(want, limit));
+			this.key = key;
+			this.pool = new Pool(address, port, poolDial, {
+				now: () => Date.now(),
+				set: (ms, f) => setTimeout(f, ms),
+				clear: (h) => clearTimeout(h as
+				    ReturnType<typeof setTimeout>),
+			}, () => crypto.getRandomValues(new Uint16Array(1))[0],
+			    { sessions: o.sessions, perSession: o.perSession }, admit);
+		}
+		try {
+			return { ok: true, answer: await this.pool.query(q) };
+		} catch (e) {
+			return e instanceof PoolError ?
+			    { ok: false, kind: e.kind, why: e.message } :
+			    { ok: false, kind: "origin", why: String(e) };
+		}
 	}
 }

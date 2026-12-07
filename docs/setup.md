@@ -23,7 +23,8 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
              "origin": "ns1.example.org",
              "addresses": ["192.0.2.53", "2001:db8::53"],
              "connectionsPerSecond": 100,
-             "requireValidation": false
+             "requireValidation": false,
+             "pool": { "shards": 1, "sessions": 4, "perSession": 32 }
            }
          },
          "resolver": "https://cloudflare-dns.com/dns-query",
@@ -33,7 +34,13 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    `contact` is the address the pages give for problems.
    `resolver`, `connectionsPerSecond` and `requireValidation` may be
    left out; those are the defaults. Origin addresses may not be
-   Cloudflare's, and ports are 53, or 1024 and up.
+   Cloudflare's, and ports are 53, or 1024 and up. `pool` switches the
+   lookaside to pipelined sessions held by pool objects (option B in
+   the design); without it, each query has a connection of its own
+   (option A). `"pool": {}` takes the defaults shown: shards are pool
+   objects per origin address (1 to 16), sessions per shard (1 to 16),
+   and queries in flight per session (1 to 256), so the origin sees at
+   most shards times sessions connections from the pool.
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).

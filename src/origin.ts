@@ -97,36 +97,59 @@ function shuffled(a: Address[], t: Transport): Address[] {
 }
 
 /*
- * Asks the origin, trying up to ORIGIN_TRIES of its addresses in random
- * order. Resolves to the origin's answer with the ID it was sent with;
- * the caller restores the client's. Throws RateLimited if admit says
- * no before a connection, and OriginError if no address gave a good
- * answer, or if too many connections are open already.
+ * Sends a query to one origin address and resolves to an answer that
+ * matches it, with whatever ID it was sent with; throws RateLimited if
+ * the origin's connection limit is reached, OriginError otherwise.
  */
-export async function forward(t: Transport, la: Lookaside,
-    query: Uint8Array, admit: Admit = async () => true):
-    Promise<Uint8Array> {
-	const tries = shuffled(la.addresses, t).slice(0, ORIGIN_TRIES);
-	const why: string[] = [];
-	for (const a of tries) {
+export type Send = (a: Address, query: Uint8Array) => Promise<Uint8Array>;
+
+/* Option A: a new connection for every query. */
+export function perQuery(t: Transport, admit: Admit = async () => true):
+    Send {
+	return async (a, query) => {
 		if (open >= ORIGIN_CONNECTIONS)
 			throw new OriginError("too many origin connections");
 		if (!(await admit()))
-			throw new RateLimited(`${la.origin}'s connection limit ` +
-			    "is reached");
+			throw new RateLimited("the origin's connection limit is " +
+			    "reached");
 		const sent = setId(query, t.random16());
 		open++;
+		let got: Uint8Array;
 		try {
-			const got = await t.tcp(a.address, a.port, sent,
-			    ORIGIN_TIMEOUT_MS);
-			const bad = matches(sent, got);
-			if (bad === null)
-				return got;
-			why.push(bad);
+			got = await t.tcp(a.address, a.port, sent, ORIGIN_TIMEOUT_MS);
 		} catch (e) {
-			why.push(e instanceof Error ? e.message : String(e));
+			throw new OriginError(e instanceof Error ? e.message :
+			    String(e));
 		} finally {
 			open--;
+		}
+		const bad = matches(sent, got);
+		if (bad !== null)
+			throw new OriginError(bad);
+		return got;
+	};
+}
+
+/*
+ * Asks the origin, trying up to ORIGIN_TRIES of its addresses in random
+ * order, each through send. Resolves to the origin's answer, with the
+ * ID it was sent with; the caller restores the client's. Throws
+ * RateLimited at once if the origin's connection limit is reached, any
+ * other error from the limiter at once too, and OriginError if no
+ * address gave a good answer.
+ */
+export async function forward(t: Transport, la: Lookaside,
+    query: Uint8Array, send: Send = perQuery(t)): Promise<Uint8Array> {
+	const tries = shuffled(la.addresses, t).slice(0, ORIGIN_TRIES);
+	const why: string[] = [];
+	for (const a of tries) {
+		try {
+			return await send(a, query);
+		} catch (e) {
+			/* RateLimited, or the limiter unreachable: not this address. */
+			if (!(e instanceof OriginError))
+				throw e;
+			why.push(e instanceof Error ? e.message : String(e));
 		}
 	}
 	throw new OriginError(why.join("; "));

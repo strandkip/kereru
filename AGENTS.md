@@ -24,6 +24,10 @@ flags, RCODEs, EDNS and padding right to the RFC.
 - `src/origin.ts`: forwarding to the origin and checking the answer
   (option A, one connection per query).
 - `src/lease.ts`: the per-origin connection limit's token windows.
+- `src/pool.ts`: option B, the pool of pipelined sessions to one
+  origin address. It knows nothing of Workers: `counter.ts` runs it in
+  a Durable Object with `net.ts`'s socket, and the tests with a fake
+  socket and clock.
 - `src/app.ts`: HTTP: DoH, the pages, the limits, the order of checks.
 - `src/page.ts`: the description, HTML and text.
 - `src/net.ts`: the Workers transport, the only file that imports
@@ -55,7 +59,12 @@ flags, RCODEs, EDNS and padding right to the RFC.
 - From korimako: `connect()` cannot reach Cloudflare's own addresses,
   and Workers send no UDP. A stateless Worker cannot share a socket
   between requests, so pipelining to origins needs a Durable Object
-  (option B in the design).
+  (option B in the design). A socket opened in one call to an object
+  served later calls under wrangler dev (spike, 7 December 2026); not
+  yet seen in production.
+- In the pool, a session is in the list before the limiter is asked,
+  so that queries arriving together wait for one connection rather
+  than each open their own. A test holds it to that.
 - The tests run under plain Node.js with type stripping: erasable
   TypeScript only (no enums, namespaces or parameter properties), and
   imports name the `.ts` file.
@@ -65,9 +74,7 @@ flags, RCODEs, EDNS and padding right to the RFC.
 
 ## Not built yet
 
-- Option B, the pool of pipelined connections per origin, in a Durable
-  Object. The design describes it; the maintainer finds it the more
-  interesting part.
+- A location hint for pool objects, to place them near the origin.
 - The DoH experiments in the design, each to be a flag per lookaside
   name, off by default.
 - Comparing configured origin addresses with the live A and AAAA

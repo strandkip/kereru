@@ -24,7 +24,7 @@
 import { type Env, State, handleRequest } from "./app.ts";
 import { workersTransport } from "./net.ts";
 
-export { OriginLimiter, QueryCounter } from "./counter.ts";
+export { OriginLimiter, OriginPool, QueryCounter } from "./counter.ts";
 
 const state = new State();
 

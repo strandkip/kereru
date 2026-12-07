@@ -31,13 +31,19 @@
 		"bindings": [
 			{ "name": "QUERIES", "class_name": "QueryCounter" },
 			// One per origin server: its connectionsPerSecond limit.
-			{ "name": "ORIGINS", "class_name": "OriginLimiter" }
+			{ "name": "ORIGINS", "class_name": "OriginLimiter" },
+			// One per origin address and shard: option B's pool of
+			// pipelined sessions, for lookasides with "pool" set.
+			{ "name": "POOLS", "class_name": "OriginPool" }
 		]
 	},
-	"migrations": [{ "tag": "v1",
-	    "new_sqlite_classes": ["QueryCounter", "OriginLimiter"] }],
+	"migrations": [
+		{ "tag": "v1",
+		    "new_sqlite_classes": ["QueryCounter", "OriginLimiter"] },
+		{ "tag": "v2", "new_sqlite_classes": ["OriginPool"] }
+	],
 	// A query needs far less: this is a ceiling for bugs. Subrequests:
-	// one consent lookup, two origin tries, one counter report, one
-	// origin lease.
+	// one consent lookup, two origin tries (each a pool call, or a
+	// connection and a fallback), one counter report, one origin lease.
 	"limits": { "cpu_ms": 50, "subrequests": 8 }
 }

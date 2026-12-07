@@ -555,3 +555,43 @@ export function svcbAnswers(b: Uint8Array): Svcb[] {
 	}
 	return out;
 }
+
+/*
+ * Adds an empty edns-tcp-keepalive option (RFC 7828 section 3.1), so
+ * that the origin says how long it keeps idle connections. Only to a
+ * message with a single OPT record: kereru does not add EDNS to a
+ * query that had none. Anything it cannot walk is returned unchanged.
+ */
+export function addKeepalive(b: Uint8Array): Uint8Array {
+	try {
+		const l = layout(b);
+		if (l.opt === undefined)
+			return b;
+		const opts = options(b, l.opt);
+		if (opts.some((x) => x.code === O_KEEPALIVE))
+			return b;
+		opts.push({ code: O_KEEPALIVE, data: new Uint8Array(0) });
+		return withOptRdata(b, l.opt, encodeOptions(opts));
+	} catch {
+		return b;
+	}
+}
+
+/*
+ * The idle timeout an answer's edns-tcp-keepalive option gives, in
+ * milliseconds (the option counts units of 100 ms), or undefined if it
+ * gives none.
+ */
+export function keepaliveMs(b: Uint8Array): number | undefined {
+	try {
+		const l = layout(b);
+		if (l.opt === undefined)
+			return undefined;
+		const k = options(b, l.opt).find((x) => x.code === O_KEEPALIVE);
+		if (k === undefined || k.data.length !== 2)
+			return undefined;
+		return ((k.data[0] << 8) | k.data[1]) * 100;
+	} catch {
+		return undefined;
+	}
+}

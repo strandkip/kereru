@@ -45,6 +45,35 @@ test("a good configuration parses, with defaults filled in", () => {
 	assert.equal(la.dohpath, "/dns-query{?dns}");
 	assert.equal(la.requireValidation, false);
 	assert.equal(la.connectionsPerSecond, 100);
+	assert.equal(la.pool, undefined);
+});
+
+test("a pool is off unless asked for, with defaults for what is not " +
+    "given", () => {
+	const j = JSON.parse(JSON.stringify(good));
+	j.lookaside["Doh.Example.net"].pool = {};
+	let la = parseConfig(JSON.stringify(j)).lookaside.get("doh.example.net");
+	assert.deepEqual(la?.pool, { shards: 1, sessions: 4, perSession: 32 });
+	j.lookaside["Doh.Example.net"].pool = { shards: 16, sessions: 1,
+	    perSession: 256 };
+	la = parseConfig(JSON.stringify(j)).lookaside.get("doh.example.net");
+	assert.deepEqual(la?.pool, { shards: 16, sessions: 1, perSession: 256 });
+	const bad = (pool: unknown, why: RegExp) => {
+		j.lookaside["Doh.Example.net"].pool = pool;
+		assert.throws(() => parseConfig(JSON.stringify(j)),
+		    (e: unknown) => e instanceof ConfigError && why.test(e.message));
+	};
+	bad(true, /pool must be an object/);
+	bad([], /pool must be an object/);
+	bad({ size: 1 }, /unknown key "size"/);
+	bad({ shards: 0 }, /pool\.shards/);
+	bad({ shards: 17 }, /pool\.shards/);
+	bad({ sessions: 0 }, /pool\.sessions/);
+	bad({ sessions: 17 }, /pool\.sessions/);
+	bad({ perSession: 0 }, /pool\.perSession/);
+	bad({ perSession: 257 }, /pool\.perSession/);
+	bad({ perSession: 2.5 }, /pool\.perSession/);
+	bad({ perSession: "8" }, /pool\.perSession/);
 });
 
 test("bad configurations are refused, with a reason", () => {

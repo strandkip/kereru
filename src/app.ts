@@ -24,14 +24,17 @@
  * and the limits.
  */
 
-import { type Config, DOH_PATH, parseConfig } from "./config.ts";
+import { type Config, DOH_PATH, type Lookaside, parseConfig } from
+    "./config.ts";
 import { ConsentCache } from "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
 import { EDE_NETWORK_ERROR, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
     RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
     localAnswer, minTtl, pad, setId, stripHopByHop } from "./msg.ts";
 import { type Lease, Tokens } from "./lease.ts";
-import { OriginError, RateLimited, forward } from "./origin.ts";
+import { type Admit, OriginError, RateLimited, type Send, forward,
+    perQuery } from "./origin.ts";
+import type { Failure } from "./pool.ts";
 import { aboutHtml, aboutText, wantsHtml } from "./page.ts";
 import type { Transport } from "./transport.ts";
 
@@ -48,10 +51,61 @@ export interface Env {
 		get(id: unknown): { admit(n: number, limit: number):
 		    Promise<boolean> };
 	};
+	POOLS?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { query(address: string, port: number,
+		    q: Uint8Array, o: PoolCall): Promise<PoolResult> };
+	};
 	ORIGINS?: {
 		idFromName(name: string): unknown;
 		get(id: unknown): { lease(want: number, perSecond: number):
 		    Promise<Lease> };
+	};
+}
+
+/* What the front Worker tells a pool object with each query. */
+export interface PoolCall {
+	origin: string;
+	connectionsPerSecond: number;
+	sessions: number;
+	perSession: number;
+}
+
+export type PoolResult = { ok: true; answer: Uint8Array } |
+    { ok: false; kind: Failure; why: string };
+
+/*
+ * How queries reach the origin: through the address's pool object if
+ * the lookaside has a pool (option B), else a connection per query
+ * (option A), which is also the fallback when a pool object cannot be
+ * reached.
+ */
+function send(env: Env, t: Transport, la: Lookaside,
+    admit: Admit | undefined): Send {
+	const direct = perQuery(t, admit);
+	const pools = env.POOLS;
+	const p = la.pool;
+	if (pools === undefined || p === undefined)
+		return direct;
+	return async (a, q) => {
+		const shard = t.random16() % p.shards;
+		let r: PoolResult;
+		try {
+			r = await pools.get(pools.idFromName(`pool:${a.address}:` +
+			    `${a.port}:${shard}`)).query(a.address, a.port, q, {
+			    origin: la.origin,
+			    connectionsPerSecond: la.connectionsPerSecond,
+			    sessions: p.sessions, perSession: p.perSession });
+		} catch {
+			return direct(a, q);
+		}
+		if (r.ok)
+			return r.answer;
+		if (r.kind === "rate")
+			throw new RateLimited(r.why);
+		if (r.kind === "limiter")
+			throw new Error(r.why);
+		throw new OriginError(r.why);
 	};
 }
 
@@ -171,7 +225,7 @@ async function answer(env: Env, st: State, t: Transport, host: string,
 	const out = stripHopByHop(query);
 	let got: Uint8Array;
 	try {
-		got = await forward(t, la, out.message, admit);
+		got = await forward(t, la, out.message, send(env, t, la, admit));
 	} catch (e) {
 		/*
 		 * The origin's connection limit: a transport-level "slow
