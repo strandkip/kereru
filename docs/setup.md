@@ -52,6 +52,9 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    lookaside, none by default: `post-only` or `get-only` (the other
    method gets 405), and `no-store` (answers carry
    `Cache-Control: no-store` rather than a max-age).
+   Each lookaside's front page shows its configuration, defaults
+   filled in; `"hideAddresses": true` leaves the origin's addresses
+   off it, for an origin whose addresses are not public.
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).

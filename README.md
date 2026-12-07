@@ -37,7 +37,8 @@ people's messages.
   several messages.
 - Anything over HTTPS that is not a DoH query gets a description of
   what this is, as HTML for browsers and plain text for programs, at
-  `/` and `/llms.txt`.
+  `/` and `/llms.txt`, including the lookaside's configuration (its
+  origin's addresses too, unless the configuration hides them).
 
 One Worker can carry many lookaside names, each a custom domain
 standing in for its own origin. The design, and why, is in

@@ -266,13 +266,16 @@ async function poolStats(env: Env, la: Lookaside):
 	if (pools === undefined || p === undefined)
 		return undefined;
 	const out: Promise<PoolSummary>[] = [];
-	for (const a of la.addresses)
+	la.addresses.forEach((a, i) => {
 		for (let shard = 0; shard < p.shards; shard++) {
-			const name = `${a.address}:${a.port}:${shard}`;
-			out.push(pools.get(pools.idFromName(`pool:${name}`)).stats()
+			const id = `pool:${a.address}:${a.port}:${shard}`;
+			const name = la.hideAddresses ? `address ${i + 1}, shard ` +
+			    `${shard}` : `${a.address}:${a.port}:${shard}`;
+			out.push(pools.get(pools.idFromName(id)).stats()
 			    .then((stats) => ({ name, stats: stats ?? null }),
 			    () => ({ name, stats: null })));
 		}
+	});
 	return Promise.all(out);
 }
 
@@ -330,7 +333,8 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	const about = { host, lookaside: la, contact: st.config?.contact ??
 	    "jabley@strandkip.nl", broken: st.broken,
 	    consent: la === undefined ? undefined : st.consent.last(host),
-	    pools: la === undefined ? undefined : await poolStats(env, la) };
+	    pools: la === undefined ? undefined : await poolStats(env, la),
+	    resolver: st.config?.resolver };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
 		"content-type": html ? "text/html; charset=utf-8" :
