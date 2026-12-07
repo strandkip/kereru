@@ -56,6 +56,8 @@ export interface Lookaside {
 	pool?: PoolConfig;
 	/* The DoH experiments switched on (design, "DoH experiments"). */
 	experiments: Experiment[];
+	/* Leave the origin's addresses off the pages, for a hidden origin. */
+	hideAddresses: boolean;
 }
 
 /*
@@ -219,7 +221,7 @@ export function parseConfig(v: unknown): Config {
 			throw new ConfigError(`${h}: must be an object`);
 		onlyKeys(v, ["origin", "addresses", "dohpath",
 		    "requireValidation", "connectionsPerSecond", "pool",
-		    "experiments"], h);
+		    "experiments", "hideAddresses"], h);
 		if (typeof v.origin !== "string" ||
 		    !HOST.test(v.origin.toLowerCase().replace(/\.$/, "")))
 			throw new ConfigError(`${h}: origin must be a host name`);
@@ -258,7 +260,8 @@ export function parseConfig(v: unknown): Config {
 		lookaside.set(host, { host, origin, addresses, dohpath,
 		    requireValidation: rv, connectionsPerSecond: cps,
 		    pool: v.pool === undefined ? undefined : parsePool(v.pool, h),
-		    experiments: parseExperiments(v.experiments ?? [], h) });
+		    experiments: parseExperiments(v.experiments ?? [], h),
+		    hideAddresses: bool(v.hideAddresses, `${h}: hideAddresses`) });
 	}
 	return { resolver, lookaside, contact: j.contact };
 }
@@ -305,4 +308,12 @@ function parseExperiments(v: unknown, h: string): Experiment[] {
 		throw new ConfigError(`${h}: post-only and get-only together ` +
 		    "would refuse every query");
 	return out;
+}
+
+function bool(v: unknown, what: string): boolean {
+	if (v === undefined)
+		return false;
+	if (typeof v !== "boolean")
+		throw new ConfigError(`${what} must be true or false`);
+	return v;
 }

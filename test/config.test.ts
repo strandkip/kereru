@@ -49,6 +49,7 @@ test("a good configuration parses, with defaults filled in", () => {
 	assert.equal(la.connectionsPerSecond, 100);
 	assert.equal(la.pool, undefined);
 	assert.deepEqual(la.experiments, []);
+	assert.equal(la.hideAddresses, false);
 });
 
 test("experiments: known ones only, once each, not both methods", () => {
@@ -128,6 +129,8 @@ test("bad configurations are refused, with a reason", () => {
 	    ["2606:4700::1111"]; }, /Cloudflare/);
 	bad((j) => { j.lookaside["Doh.Example.net"].dohpath = "/q{?dns}"; },
 	    /dohpath/);
+	bad((j) => { j.lookaside["Doh.Example.net"].hideAddresses = "yes"; },
+	    /hideAddresses must be true or false/);
 	bad((j) => { j.lookaside["Doh.Example.net"].requireValidation = 1; },
 	    /requireValidation/);
 	bad((j) => { j.lookaside["Doh.Example.net"].connectionsPerSecond = 0; },

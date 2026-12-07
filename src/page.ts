@@ -39,6 +39,33 @@ export interface About {
 	contact: string;
 	broken: boolean;	/* the configuration did not parse */
 	pools?: PoolSummary[];	/* with a pool: each object's counts */
+	resolver?: string;	/* where consent is looked up */
+}
+
+/*
+ * This lookaside's configuration as kereru understood it, defaults
+ * filled in, as JSON: the part of KERERU_CONFIG that concerns it, and
+ * nothing about other lookaside names.
+ */
+export function configJson(a: About): string | undefined {
+	const la = a.lookaside;
+	if (la === undefined)
+		return undefined;
+	const out: Record<string, unknown> = {
+		origin: la.origin,
+		addresses: la.hideAddresses ? "(not shown)" :
+		    la.addresses.map((x) => x.address.includes(":") ?
+		    `[${x.address}]:${x.port}` : `${x.address}:${x.port}`),
+		dohpath: la.dohpath,
+		requireValidation: la.requireValidation,
+		connectionsPerSecond: la.connectionsPerSecond,
+	};
+	if (la.pool !== undefined)
+		out.pool = la.pool;
+	out.experiments = la.experiments;
+	if (a.resolver !== undefined)
+		out.resolver = a.resolver;
+	return JSON.stringify({ [a.host]: out }, null, 2);
 }
 
 /* One pool object: ADDRESS:PORT:SHARD, and its counts if it has any. */
@@ -143,6 +170,10 @@ function sections(a: About): [string, string[]][] {
 			"nothing about any one query:",
 			...(a.pools ?? []).map((p) => poolLine(p, Date.now())),
 		]]);
+		out.push(["Configuration", [
+			"As this server read it, with defaults filled in:",
+			configJson(a) ?? "",
+		]]);
 		if (la.experiments.length > 0)
 			out.push(["Experiments", [
 				"Switched on for this lookaside: " +
@@ -190,7 +221,8 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 export function aboutHtml(a: About): string {
 	const body = sections(a).map(([h, ps]) => `<h2>${esc(h)}</h2>\n` +
-	    ps.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ?
+	    ps.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ||
+	    p.startsWith("{") ?
 	    `<pre>${esc(p)}</pre>` : `<p>${esc(p)}</p>`).join("\n")).join("\n");
 	return `<!DOCTYPE html>
 <html lang="en">

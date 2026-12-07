@@ -550,3 +550,35 @@ test("experiments: one method only, and no HTTP caching", async () => {
 	assert.doesNotMatch(await (await s.get("/llms.txt")).text(),
 	    /Experiments/);
 });
+
+test("the pages show the lookaside's configuration, addresses unless " +
+    "hidden", async () => {
+	let s = setup();
+	let t = await (await s.get("/llms.txt")).text();
+	const i = t.indexOf("{", t.indexOf("## Configuration"));
+	const shown = JSON.parse(t.slice(i, t.indexOf("\n}\n", i) + 2));
+	assert.deepEqual(shown, { "doh.example.net": {
+	    origin: "ns1.example.org.",
+	    addresses: ["192.0.2.53:53", "198.51.100.53:53", "203.0.113.53:53"],
+	    dohpath: "/dns-query{?dns}", requireValidation: false,
+	    connectionsPerSecond: 3, experiments: [],
+	    resolver: "https://cloudflare-dns.com/dns-query" } });
+	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
+	    .text();
+	assert.match(h, /<pre>\{\n  &quot;doh\.example\.net&quot;/);
+
+	const hidden = JSON.stringify({ lookaside: { [HOST]: {
+	    origin: "ns1.example.org", addresses: ["192.0.2.53",
+	    "[2001:db8::53]:5353"], hideAddresses: true,
+	    pool: { shards: 1, sessions: 2, perSession: 4 } } },
+	    contact: "hostmaster@example.org" });
+	s = setup({ config: hidden, env: { POOLS: { idFromName: (n: string) => n,
+	    get: () => ({ query: async () => ({ ok: false, kind: "origin",
+	    why: "x" }) as PoolResult, stats: async () => undefined }) } } });
+	t = await (await s.get("/llms.txt")).text();
+	assert.match(t, /"addresses": "\(not shown\)"/);
+	assert.match(t, /"pool": \{\n\s+"shards": 1/);
+	assert.match(t, /address 1, shard 0: no queries yet/);
+	assert.match(t, /address 2, shard 0: no queries yet/);
+	assert.doesNotMatch(t, /192\.0\.2\.53|2001:db8/);
+});
