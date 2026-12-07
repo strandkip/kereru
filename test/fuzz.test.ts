@@ -29,9 +29,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	MessageError, layout, localAnswer, minTtl, pad, questionBytes,
-	readName, stripHopByHop, svcbAnswers,
+	MessageError, addKeepalive, keepaliveMs, layout, localAnswer, minTtl,
+	pad, questionBytes, readName, stripHopByHop, svcbAnswers,
 } from "../src/msg.ts";
+import { Pool } from "../src/pool.ts";
 import { matches } from "../src/origin.ts";
 import { alpn, dohpath, msg, opt, reply, rr, svcb } from "./helpers.ts";
 
@@ -102,13 +103,17 @@ test(`fuzzing message handling, ${ROUNDS} rounds`, () => {
 		}
 		const s = stripHopByHop(m).message;
 		const p = pad(m);
+		const k = addKeepalive(m);
+		keepaliveMs(m);
 		if (walked) {
 			assert.doesNotThrow(() => layout(s));
 			assert.doesNotThrow(() => layout(p));
+			assert.doesNotThrow(() => layout(k));
 			assert.ok(p.length <= 65535);
 		} else {
 			assert.equal(s, m);
 			assert.equal(p, m);
+			assert.equal(k, m);
 		}
 		minTtl(m);
 		questionBytes(m);
@@ -119,3 +124,54 @@ test(`fuzzing message handling, ${ROUNDS} rounds`, () => {
 			matches(SEEDS[0], m);
 	}
 });
+
+/*
+ * Whatever an origin sends down a pooled connection, in whatever
+ * pieces, the pool neither throws nor answers a query with something
+ * that does not match it.
+ */
+test(`fuzzing a pooled connection, ${ROUNDS / 100} streams`, async () => {
+	for (let i = 0; i < ROUNDS / 100; i++) {
+		let onData: (b: Uint8Array) => void = () => {};
+		let closed = false;
+		const pool = new Pool("192.0.2.53", 53, async (_a, _p, d, c) => {
+			/* One connection: a retry finds the origin gone. */
+			if (closed)
+				throw new Error("refused");
+			onData = d;
+			return { write: async () => {}, close: () => {
+				closed = true;
+				c();
+			} };
+		}, { now: () => 0, set: () => 0, clear: () => {} }, () => 0x1234,
+		    { sessions: 1 });
+		const sent = SEEDS[0];
+		const got = pool.query(sent).then((a) => {
+			assert.equal(matches(setIdOf(sent, a), a), null);
+		}, () => {});
+		await new Promise<void>((r) => setImmediate(r));
+		/* Mostly the right ID, so that matching gets exercised. */
+		const stream: number[] = [];
+		for (let n = 1 + rnd(3); n > 0; n--) {
+			const m = mutate(rnd(2) === 0 ? reply(sent) : SEEDS[rnd(3)]);
+			const len = rnd(8) === 0 ? rnd(65536) : m.length;
+			stream.push(len >> 8, len & 0xff, ...m);
+		}
+		for (let o = 0; o < stream.length && !closed;) {
+			const n = 1 + rnd(stream.length - o);
+			assert.doesNotThrow(() => onData(Uint8Array.from(
+			    stream.slice(o, o + n))));
+			o += n;
+		}
+		if (!closed)
+			onData(new Uint8Array(65540));
+		await got;
+	}
+});
+
+function setIdOf(q: Uint8Array, a: Uint8Array): Uint8Array {
+	const b = q.slice();
+	b[0] = a[0];
+	b[1] = a[1];
+	return b;
+}

@@ -26,6 +26,7 @@
 
 import { connect } from "cloudflare:sockets";
 import { MAX_MESSAGE } from "./msg.ts";
+import type { Conn, Dial } from "./pool.ts";
 import type { Transport } from "./transport.ts";
 
 async function doh(url: string, query: Uint8Array, timeoutMs: number):
@@ -102,4 +103,40 @@ export const workersTransport: Transport = {
 	tcp,
 	random16: () => crypto.getRandomValues(new Uint16Array(1))[0],
 	now: () => Date.now(),
+};
+
+/*
+ * A long-lived connection for a pool (option B): bytes go to onData as
+ * they arrive, and onClose is called once when the connection ends.
+ */
+export const poolDial: Dial = async (address, port, onData, onClose) => {
+	const hostname = address.includes(":") ? `[${address}]` : address;
+	const socket = connect({ hostname, port },
+	    { secureTransport: "off", allowHalfOpen: false });
+	await socket.opened;
+	const writer = socket.writable.getWriter();
+	let done = false;
+	const end = () => {
+		if (!done) {
+			done = true;
+			onClose();
+		}
+	};
+	(async () => {
+		const reader = socket.readable.getReader();
+		for (;;) {
+			const { value, done: eof } = await reader.read();
+			if (eof)
+				break;
+			onData(value);
+		}
+	})().catch(() => {}).finally(end);
+	const conn: Conn = {
+		write: (b) => writer.write(b),
+		close: () => {
+			socket.close().catch(() => {});
+			end();
+		},
+	};
+	return conn;
 };

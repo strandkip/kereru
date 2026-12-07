@@ -96,8 +96,7 @@ mistake in the configuration.
   would have it; a flag per lookaside name can require AD for anyone
   who wants the stricter rule. A bogus answer (SERVFAIL from a
   validating resolver) counts as no consent.
-- **Caching.** The result is kept per isolate, or in the origin's pool
-  object under option B, for the RRset's TTL, held between 60 seconds
+- **Caching.** The result is kept per isolate, for the RRset's TTL, held between 60 seconds
   and an hour. A lookup that fails (timeout, SERVFAIL) counts as no
   consent and is retried after 60 seconds, so the proxy fails closed
   without hammering the resolver. Withdrawing consent therefore takes
@@ -285,9 +284,11 @@ outbound TCP sockets keep a Durable Object alive, each for at most 15
 minutes, after which the socket stays open but no longer prevents
 eviction; with nothing open and nothing pending, the object is evicted
 after 70 to 140 seconds; duration is billed while it is kept alive.
-That is close to a pool that scales to zero by itself. Still to confirm
-with a spike before building: that a socket opened while serving one
-call can be used while serving later calls to the same object.
+That is close to a pool that scales to zero by itself. A spike under
+wrangler dev (7 December 2026) confirmed that a socket opened while
+serving one call can be used while serving later calls to the same
+object, with queries pipelined and answered out of order; production
+is still to be seen.
 
 ### Two options
 
@@ -371,12 +372,23 @@ idle timeout, if the origin gave one.
   expiry it fails, its ID stays reserved until the session closes (so
   a late answer cannot match a new query), and several expiries in a
   row close the session as probably dead.
-- **Back-off.** Connections that fail to open, or sessions that time
-  out, put the address into back-off for a minute: queries fail at once
-  and the front Worker tries the origin's next address.
-- **Failure of the object itself.** If the RPC fails or the object
-  reports overload, the front Worker falls back to option A for that
-  query, within the same limits.
+- **Back-off.** A connection that fails to open puts the address into
+  back-off for a minute: no new connections, so a query that needs one
+  fails at once and the front Worker tries the origin's next address.
+  Sessions already open go on taking queries. Sessions that time out
+  are closed, as above, but do not start a back-off.
+- **The origin's connection limit** is asked before each new session,
+  as for each connection in A; a pool object takes its tokens in
+  batches from the same per-origin limiter.
+- **Failure of the object itself.** If the RPC fails, the front Worker
+  falls back to option A for that query, within the same limits. An
+  object that is full says so, and the front Worker tries the next
+  address, then answers SERVFAIL, as above: falling back to A there
+  would undo the cap.
+- **Configuration.** `pool` in a lookaside's configuration switches it
+  to B, with `shards`, `sessions` and `perSession` (defaults 1, 4 and
+  32); without it, the lookaside uses A. A location hint, to put each
+  object near its origin, is not built yet.
 
 ### What to measure
 
@@ -419,8 +431,10 @@ remains is protecting the origin, and the bill:
   korimako's audit counter, checked once per 100 queries per isolate,
   not per query. Over it: SERVFAIL with EDE 23 until the hour turns.
   Proposed: 1,000,000 an hour.
-- **Billing notification** on the account for Workers and Durable
-  Objects usage, since Cloudflare has no spending cap.
+- **A budget alert** on the account (Billing, Billable Usage). Spend
+  Management's hard limits for Workers and Durable Objects are
+  account-wide, so one would stop every Worker on the account, not
+  only this one.
 - `limits` in wrangler.jsonc: CPU 50 ms per request, subrequests 4.
 
 ## No logs

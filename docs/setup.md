@@ -10,11 +10,13 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
 2. **GitHub secrets.** In github.com/strandkip/kereru, Settings,
    Secrets and variables, Actions, add `CLOUDFLARE_API_TOKEN` (the
    token) and `CLOUDFLARE_ACCOUNT_ID` (on the Worker's overview page).
-   The deploy job in `.github/workflows/ci.yml` is commented out until
-   then; uncomment it in the same pull request that relies on it.
+   From then on, the deploy job in `.github/workflows/ci.yml`
+   deploys every push to `main` that passes the tests.
 3. **The configuration.** Write it in a file outside the repository,
    check it with `make check-config CONFIG=that-file.json`, then
-   `npx wrangler secret put KERERU_CONFIG < that-file.json`. Its form,
+   `npx wrangler secret put KERERU_CONFIG < that-file.json`, or paste
+   it in the dashboard: the Worker's Settings, Variables and Secrets,
+   Add, type Secret, name `KERERU_CONFIG`. Deploys leave it alone. Its form,
    with placeholder names and addresses:
 
        {
@@ -23,7 +25,8 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
              "origin": "ns1.example.org",
              "addresses": ["192.0.2.53", "2001:db8::53"],
              "connectionsPerSecond": 100,
-             "requireValidation": false
+             "requireValidation": false,
+             "pool": { "shards": 1, "sessions": 4, "perSession": 32 }
            }
          },
          "resolver": "https://cloudflare-dns.com/dns-query",
@@ -33,15 +36,25 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    `contact` is the address the pages give for problems.
    `resolver`, `connectionsPerSecond` and `requireValidation` may be
    left out; those are the defaults. Origin addresses may not be
-   Cloudflare's, and ports are 53, or 1024 and up.
+   Cloudflare's, and ports are 53, or 1024 and up. `pool` switches the
+   lookaside to pipelined sessions held by pool objects (option B in
+   the design); without it, each query has a connection of its own
+   (option A). `"pool": {}` takes the defaults shown: shards are pool
+   objects per origin address (1 to 16), sessions per shard (1 to 16),
+   and queries in flight per session (1 to 256), so the origin sees at
+   most shards times sessions connections from the pool.
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).
 5. **Consent.** The origin's operator publishes the SVCB record the
    front page shows, at `_dns.<origin>`. Until it is found, every query
    gets REFUSED, and the front page says why.
-6. **A billing notification** for Workers and Durable Objects usage,
-   under Notifications, since Cloudflare has no spending cap.
+6. **A budget alert,** under Manage Account, Billing, Billable Usage,
+   Create budget alert: one e-mail when the account's usage-based
+   spend for the month crosses a threshold. Billing, Spend Management
+   can also set a hard monthly limit for Workers and for Durable
+   Objects, but each is account-wide: reaching it stops every Worker
+   on the account, not only this one.
 
 Try it with a DoH client, for example `kdig @doh.example.net +https
 example.org SOA`.

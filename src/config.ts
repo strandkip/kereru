@@ -50,6 +50,14 @@ export interface Lookaside {
 	requireValidation: boolean;
 	/* New TCP connections a second to the origin, service-wide. */
 	connectionsPerSecond: number;
+	/* Option B: pipelined sessions in pool objects; absent for A. */
+	pool?: PoolConfig;
+}
+
+export interface PoolConfig {
+	shards: number;		/* pool objects per origin address */
+	sessions: number;	/* sessions per object */
+	perSession: number;	/* queries in flight per session */
 }
 
 export interface Config {
@@ -196,7 +204,7 @@ export function parseConfig(text: string | undefined): Config {
 		if (!isObject(v))
 			throw new ConfigError(`${h}: must be an object`);
 		onlyKeys(v, ["origin", "addresses", "dohpath",
-		    "requireValidation", "connectionsPerSecond"], h);
+		    "requireValidation", "connectionsPerSecond", "pool"], h);
 		if (typeof v.origin !== "string" ||
 		    !HOST.test(v.origin.toLowerCase().replace(/\.$/, "")))
 			throw new ConfigError(`${h}: origin must be a host name`);
@@ -233,7 +241,34 @@ export function parseConfig(text: string | undefined): Config {
 				    `connectionsPerSecond under ${other.host}; one ` +
 				    "origin, one limit");
 		lookaside.set(host, { host, origin, addresses, dohpath,
-		    requireValidation: rv, connectionsPerSecond: cps });
+		    requireValidation: rv, connectionsPerSecond: cps,
+		    pool: v.pool === undefined ? undefined : parsePool(v.pool, h) });
 	}
 	return { resolver, lookaside, contact: j.contact };
+}
+
+function whole(v: unknown, d: number, lo: number, hi: number, what: string):
+    number {
+	const n = v ?? d;
+	if (typeof n !== "number" || !Number.isInteger(n) || n < lo || n > hi)
+		throw new ConfigError(`${what} must be a whole number from ${lo} ` +
+		    `to ${hi}`);
+	return n;
+}
+
+/*
+ * "pool": {} turns option B on with the defaults; each number may be
+ * given. The defaults are the design's: one object per address, four
+ * sessions each, 32 queries in flight per session.
+ */
+function parsePool(v: unknown, h: string): PoolConfig {
+	if (!isObject(v))
+		throw new ConfigError(`${h}: pool must be an object`);
+	onlyKeys(v, ["shards", "sessions", "perSession"], `${h}: pool`);
+	return {
+		shards: whole(v.shards, 1, 1, 16, `${h}: pool.shards`),
+		sessions: whole(v.sessions, 4, 1, 16, `${h}: pool.sessions`),
+		perSession: whole(v.perSession, 32, 1, 256,
+		    `${h}: pool.perSession`),
+	};
 }

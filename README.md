@@ -52,6 +52,16 @@ standing in for its own origin. The design, and why, is in
   ordinary DNS for a moment rather than caching a failure.
 - A ceiling of 1,000,000 queries an hour for the whole service.
 
+## Connections to the origin
+
+By default each query has a TCP connection of its own. With `pool` in
+a lookaside's configuration, queries are pipelined instead on a few
+long-lived sessions per origin address, held by Durable Objects, which
+open sessions as load grows and close them when idle, down to none.
+The origin's own edns-tcp-keepalive timeout, which kereru asks for,
+decides how long an idle session stays open. If a pool object cannot
+be reached, the query gets a connection of its own.
+
 ## Privacy and retention
 
 Nothing is kept. No queries, answers or addresses are logged or

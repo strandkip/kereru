@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	MessageError, O_COOKIE, O_EDE, O_KEEPALIVE, O_PADDING, RCODE_REFUSED,
+	addKeepalive, keepaliveMs,
 	T_AXFR, layout, localAnswer, minTtl, options, pad, questionBytes,
 	readName, skipName, stripHopByHop, svcbAnswers,
 } from "../src/msg.ts";
@@ -173,4 +174,23 @@ test("SVCB records are read, alpn and dohpath included", () => {
 	    answer: [rr({ owner: [0xc0, 12], type: 64,
 	    rdata: [0, 1, 0xc0, 12] })] });
 	assert.throws(() => svcbAnswers(bad), MessageError);
+});
+
+test("edns-tcp-keepalive: asked for once, read in units of 100 ms", () => {
+	const q = msg({ additional: [opt([[3, []]])] });
+	const k = addKeepalive(q);
+	assert.deepEqual(options(k, layout(k).opt!).map((x) => [x.code,
+	    x.data.length]), [[3, 0], [O_KEEPALIVE, 0]]);
+	assert.equal(addKeepalive(k), k);
+	/* Never EDNS where the client sent none. */
+	const plain = msg({});
+	assert.equal(addKeepalive(plain), plain);
+	assert.equal(keepaliveMs(reply(q, { additional: [opt([[O_KEEPALIVE,
+	    [1, 0x2c]]])] })), 30_000);
+	assert.equal(keepaliveMs(reply(q, { additional: [opt([[O_KEEPALIVE,
+	    []]])] })), undefined);
+	assert.equal(keepaliveMs(reply(q, { additional: [opt([[O_KEEPALIVE,
+	    [0, 1, 2]]])] })), undefined);
+	assert.equal(keepaliveMs(reply(q)), undefined);
+	assert.equal(keepaliveMs(Uint8Array.of(1, 2, 3)), undefined);
 });
