@@ -374,6 +374,24 @@ test("a broken configuration gives SERVFAIL and says so", async () => {
 	assert.match(await (await get("/")).text(), /configuration is invalid/);
 });
 
+test("a JSON variable, already an object, works as the text does",
+    async () => {
+	const s = setup({ env: { KERERU_CONFIG: JSON.parse(CONFIG) } });
+	assert.equal((await s.post(msg({}))).status, 200);
+	assert.equal(s.net.sent.length, 1);
+	/*
+	 * A new object with the same contents keeps what the isolate has
+	 * learnt: consent is not looked up again.
+	 */
+	s.env.KERERU_CONFIG = JSON.parse(CONFIG);
+	assert.equal((await s.post(msg({}))).status, 200);
+	assert.equal(s.net.dohSent.length, 1);
+	/* Different contents are read again; a bad object is refused. */
+	s.env.KERERU_CONFIG = { lookaside: 1 };
+	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 2);
+	assert.match(await (await s.get("/")).text(), /configuration is invalid/);
+});
+
 test("the pages describe the lookaside, its record and its status", async () => {
 	const { get, post } = setup();
 	const t = await (await get("/")).text();

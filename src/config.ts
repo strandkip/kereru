@@ -21,9 +21,11 @@
 
 /*
  * The configuration: which lookaside names this Worker answers to, and
- * the origin name server each stands in for. It arrives as JSON in the
- * KERERU_CONFIG secret, so that origin addresses stay out of the
- * repository, and is checked strictly: an unknown key or a bad value
+ * the origin name server each stands in for. It arrives in the
+ * KERERU_CONFIG variable, set in the dashboard so that origin addresses
+ * stay out of the repository: as text (a secret, or a text variable),
+ * or as an object already parsed (a JSON variable). It is checked
+ * strictly: an unknown key or a bad value
  * is an error, never ignored.
  */
 
@@ -173,14 +175,16 @@ function onlyKeys(o: { [k: string]: unknown }, keys: string[], where: string):
 			throw new ConfigError(`${where}: unknown key "${k}"`);
 }
 
-export function parseConfig(text: string | undefined): Config {
-	if (text === undefined || text === "")
+export function parseConfig(v: unknown): Config {
+	if (v === undefined || v === "")
 		throw new ConfigError("KERERU_CONFIG is not set");
-	let j: unknown;
-	try {
-		j = JSON.parse(text);
-	} catch {
-		throw new ConfigError("KERERU_CONFIG is not valid JSON");
+	let j: unknown = v;
+	if (typeof v === "string") {
+		try {
+			j = JSON.parse(v);
+		} catch {
+			throw new ConfigError("KERERU_CONFIG is not valid JSON");
+		}
 	}
 	if (!isObject(j))
 		throw new ConfigError("KERERU_CONFIG must be a JSON object");

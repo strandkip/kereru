@@ -36,6 +36,8 @@ const good = {
 
 test("a good configuration parses, with defaults filled in", () => {
 	const c = parseConfig(JSON.stringify(good));
+	/* A JSON variable arrives already parsed. */
+	assert.deepEqual(parseConfig(JSON.parse(JSON.stringify(good))), c);
 	assert.equal(c.resolver, "https://cloudflare-dns.com/dns-query");
 	const la = c.lookaside.get("doh.example.net");
 	assert.ok(la !== undefined);
@@ -101,6 +103,8 @@ test("bad configurations are refused, with a reason", () => {
 		    (e: unknown) => e instanceof ConfigError && why.test(e.message));
 	};
 	assert.throws(() => parseConfig(undefined), ConfigError);
+	assert.throws(() => parseConfig([]), /must be a JSON object/);
+	assert.throws(() => parseConfig(7), /must be a JSON object/);
 	assert.throws(() => parseConfig("{"), ConfigError);
 	bad((j) => { j.extra = 1; }, /unknown key "extra"/);
 	bad((j) => { j.lookaside["Doh.Example.net"].port = 1; },

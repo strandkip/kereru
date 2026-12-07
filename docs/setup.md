@@ -14,9 +14,14 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    deploys every push to `main` that passes the tests.
 3. **The configuration.** Write it in a file outside the repository,
    check it with `make check-config CONFIG=that-file.json`, then
-   `npx wrangler secret put KERERU_CONFIG < that-file.json`, or paste
-   it in the dashboard: the Worker's Settings, Variables and Secrets,
-   Add, type Secret, name `KERERU_CONFIG`. Deploys leave it alone. Its form,
+   paste it in the dashboard: the Worker's Settings, Variables and
+   Secrets, Add variable, type JSON, name `KERERU_CONFIG`, then
+   Deploy. A JSON variable can be read back in the dashboard; nothing
+   in it needs hiding unless an origin's addresses are meant to stay
+   private, and then type Secret works too (or `npx wrangler secret
+   put KERERU_CONFIG < that-file.json`). Deploys leave either alone,
+   since `wrangler.jsonc` has `keep_vars`; ignore the dashboard's
+   suggestion to copy the variable into it. Its form,
    with placeholder names and addresses:
 
        {
