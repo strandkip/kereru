@@ -431,8 +431,10 @@ remains is protecting the origin, and the bill:
   korimako's audit counter, checked once per 100 queries per isolate,
   not per query. Over it: SERVFAIL with EDE 23 until the hour turns.
   Proposed: 1,000,000 an hour.
-- **Billing notification** on the account for Workers and Durable
-  Objects usage, since Cloudflare has no spending cap.
+- **A budget alert** on the account (Billing, Billable Usage). Spend
+  Management's hard limits for Workers and Durable Objects are
+  account-wide, so one would stop every Worker on the account, not
+  only this one.
 - `limits` in wrangler.jsonc: CPU 50 ms per request, subrequests 4.
 
 ## No logs
