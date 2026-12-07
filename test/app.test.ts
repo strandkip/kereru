@@ -25,6 +25,7 @@ import { type Env, type PoolCall, type PoolResult, State, fromBase64url,
     handleRequest } from "../src/app.ts";
 import { Window } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
+import { type Row, view } from "../src/history.ts";
 import { O_COOKIE, O_EDE, O_PADDING, layout, options, setId } from
     "../src/msg.ts";
 import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
@@ -581,4 +582,76 @@ test("the pages show the lookaside's configuration, addresses unless " +
 	assert.match(t, /address 1, shard 0: no queries yet/);
 	assert.match(t, /address 2, shard 0: no queries yet/);
 	assert.doesNotMatch(t, /192\.0\.2\.53|2001:db8/);
+});
+
+test("counts go to History in batches, after the response", async () => {
+	const stored: Row[] = [];
+	let fail = false;
+	const waits: Promise<unknown>[] = [];
+	const HISTORY: Env["HISTORY"] = {
+		idFromName: (n: string) => n,
+		get: (id: unknown) => {
+			assert.equal(id, "history");
+			return {
+				add: async (rows: Row[]) => {
+					if (fail)
+						throw new Error("no History");
+					stored.push(...rows);
+				},
+				view: async (la: string, or: string) =>
+				    view(stored, la, or, Math.floor(clock() / 60_000)),
+			};
+		},
+	};
+	const s = setup({ env: { HISTORY } });
+	const clock = () => s.net.clock;
+	const post = (q: Uint8Array) => handleRequest(new Request(
+	    `https://${HOST}/dns-query`, { method: "POST", headers: {
+	    "content-type": "application/dns-message" }, body: q }), s.env,
+	    s.net, s.st, (p) => waits.push(p));
+	assert.equal((await post(msg({}))).status, 200);
+	await Promise.all(waits);
+	const minute = Math.floor(s.net.clock / 60_000);
+	assert.deepEqual(stored, [
+		{ series: "lookaside:doh.example.net", minute, queries: 1,
+		    originQueries: 0, connections: 0 },
+		{ series: "origin:ns1.example.org.", minute, queries: 0,
+		    originQueries: 1, connections: 1 },
+	]);
+	/* Within the second, held back; then sent together. */
+	await post(msg({}));
+	await post(msg({}));
+	await Promise.all(waits);
+	assert.equal(stored.length, 2);
+	s.net.clock += 1_000;
+	fail = true;
+	await post(msg({}));
+	await Promise.all(waits);
+	assert.equal(stored.length, 2);
+	/* What failed to go is sent with the next batch. */
+	fail = false;
+	s.net.clock += 1_000;
+	await post(msg({}));
+	await Promise.all(waits);
+	const sum = (series: string, k: "queries" | "connections") =>
+	    stored.filter((r) => r.series === series).reduce((n, r) => n + r[k],
+	    0);
+	assert.equal(sum("lookaside:doh.example.net", "queries"), 5);
+	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
+	/* The pages show the activity. */
+	const t = await (await s.get("/llms.txt")).text();
+	assert.match(t, /In the last hour: 5 queries taken; 5 sent to the origin over 5 connections, 1 a connection\./);
+	assert.match(t, /Hour ending \(UTC\) +queries/);
+	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
+	    .text();
+	assert.match(h, /<svg viewBox/);
+	assert.doesNotMatch(h, /<script/i);
+	/* Nothing in History names a client or a query. */
+	assert.doesNotMatch(JSON.stringify(stored), /www\.example\.org|192\.0\.2/);
+});
+
+test("without History, the page says there are no counts", async () => {
+	const s = setup();
+	assert.match(await (await s.get("/llms.txt")).text(),
+	    /No counts over time are available just now\./);
 });

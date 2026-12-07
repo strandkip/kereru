@@ -24,12 +24,15 @@
 import { type Env, State, handleRequest } from "./app.ts";
 import { workersTransport } from "./net.ts";
 
-export { OriginLimiter, OriginPool, QueryCounter } from "./counter.ts";
+export { History, OriginLimiter, OriginPool, QueryCounter } from
+    "./counter.ts";
 
 const state = new State();
 
 export default {
-	fetch(req: Request, env: Env): Promise<Response> {
-		return handleRequest(req, env, workersTransport, state);
+	fetch(req: Request, env: Env, ctx: ExecutionContext):
+	    Promise<Response> {
+		return handleRequest(req, env, workersTransport, state,
+		    (p) => ctx.waitUntil(p));
 	},
 } satisfies ExportedHandler<Env>;

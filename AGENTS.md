@@ -29,6 +29,8 @@ flags, RCODEs, EDNS and padding right to the RFC.
   origin address. It knows nothing of Workers: `counter.ts` runs it in
   a Durable Object with `net.ts`'s socket, and the tests with a fake
   socket and clock.
+- `src/history.ts`: counts over time: batching, views, the text table
+  and the SVG charts. The History object in `counter.ts` stores them.
 - `src/app.ts`: HTTP: DoH, the pages, the limits, the order of checks.
 - `src/page.ts`: the description, HTML and text.
 - `src/net.ts`: the Workers transport, the only file that imports
@@ -61,14 +63,18 @@ flags, RCODEs, EDNS and padding right to the RFC.
   and Workers send no UDP. A stateless Worker cannot share a socket
   between requests, so pipelining to origins needs a Durable Object
   (option B in the design). A socket opened in one call to an object
-  served later calls under wrangler dev (spike, 7 December 2026); not
-  yet seen in production.
+  served later calls, under wrangler dev and then in production
+  (7 December 2026: 12 queries in two bursts on one session per
+  address).
 - In the pool, a session is in the list before the limiter is asked,
   so that queries arriving together wait for one connection rather
   than each open their own. A test holds it to that.
 - The tests run under plain Node.js with type stripping: erasable
   TypeScript only (no enums, namespaces or parameter properties), and
   imports name the `.ts` file.
+- Counts over time are totals per minute, and only these: queries per
+  lookaside name, and origin queries and connections per origin. Never
+  store client addresses or query names (Joe, 7 December 2026).
 - No runtime dependencies. Development dependencies are pinned exactly.
 - No real host names, origin addresses or keys in the repository: the
   configuration is a dashboard variable, kept across deploys by

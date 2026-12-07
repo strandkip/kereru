@@ -27,6 +27,7 @@
 import type { Lookaside } from "./config.ts";
 import type { Verdict } from "./consent.ts";
 import type { PoolStats } from "./pool.ts";
+import { type View, viewCharts, viewText } from "./history.ts";
 import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
@@ -40,6 +41,7 @@ export interface About {
 	broken: boolean;	/* the configuration did not parse */
 	pools?: PoolSummary[];	/* with a pool: each object's counts */
 	resolver?: string;	/* where consent is looked up */
+	history?: View;		/* counts over time, if History answered */
 }
 
 /*
@@ -170,6 +172,17 @@ function sections(a: About): [string, string[]][] {
 			"nothing about any one query:",
 			...(a.pools ?? []).map((p) => poolLine(p, Date.now())),
 		]]);
+		out.push(["Activity", a.history === undefined ? [
+			"No counts over time are available just now.",
+		] : [
+			"Totals per minute, kept for a week: queries this lookaside " +
+			"took, and queries sent to the origin with the TCP " +
+			"connections they went over. No client addresses and no " +
+			"names asked about are kept. An instance of the Worker may " +
+			"hold back a few queries' counts for a while, so recent " +
+			"figures can be a little low.",
+			...viewText(a.history),
+		]]);
 		out.push(["Configuration", [
 			"As this server read it, with defaults filled in:",
 			configJson(a) ?? "",
@@ -221,8 +234,10 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 export function aboutHtml(a: About): string {
 	const body = sections(a).map(([h, ps]) => `<h2>${esc(h)}</h2>\n` +
+	    (h === "Activity" && a.history !== undefined ?
+	    viewCharts(a.history) + "\n" : "") +
 	    ps.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ||
-	    p.startsWith("{") ?
+	    p.startsWith("{") || p.startsWith("Hour ending") ?
 	    `<pre>${esc(p)}</pre>` : `<p>${esc(p)}</p>`).join("\n")).join("\n");
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -237,6 +252,11 @@ body { font-family: system-ui, sans-serif; max-width: 42rem;
   margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
 pre { white-space: pre-wrap; word-break: break-all; padding: 0.5rem;
   border: 1px solid #8884; border-radius: 4px; }
+figure { margin: 1rem 0; }
+.chart { width: 100%; height: auto; font-size: 10px; }
+.chart rect { fill: currentColor; opacity: 0.6; }
+.chart text { fill: currentColor; opacity: 0.7; }
+figcaption { font-size: 0.85rem; opacity: 0.8; }
 footer { margin-top: 2rem; font-size: 0.85rem; opacity: 0.7; }
 </style>
 </head>

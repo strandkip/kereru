@@ -80,7 +80,10 @@ stored: Workers Logs are off and nothing is written anywhere. A rate
 limiter counts queries per client address for a minute, and counters
 in memory total the service's queries per hour and each origin's
 connections per second, and pool objects count their connections and
-the queries on them. Cloudflare keeps its own aggregate request
+the queries on them. For the front page's graphs, one object stores
+totals per minute for a week: queries taken, and queries sent to the
+origin with the connections they went over. No client addresses and
+no names asked about are kept anywhere. Cloudflare keeps its own aggregate request
 counts for the service, which kereru cannot switch off.
 
 ## Problems and suggestions

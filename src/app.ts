@@ -35,6 +35,8 @@ import { type Lease, Tokens } from "./lease.ts";
 import { type Admit, OriginError, RateLimited, type Send, forward,
     perQuery } from "./origin.ts";
 import type { Failure, PoolStats } from "./pool.ts";
+import { Batch, type Row, type View, lookasideSeries, originSeries } from
+    "./history.ts";
 import { type PoolSummary, aboutHtml, aboutText, wantsHtml } from
     "./page.ts";
 import type { Transport } from "./transport.ts";
@@ -52,6 +54,11 @@ export interface Env {
 		idFromName(name: string): unknown;
 		get(id: unknown): { admit(n: number, limit: number):
 		    Promise<boolean> };
+	};
+	HISTORY?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { add(rows: Row[]): Promise<void>;
+		    view(lookaside: string, origin: string): Promise<View> };
 	};
 	POOLS?: {
 		idFromName(name: string): unknown;
@@ -83,9 +90,12 @@ export type PoolResult = { ok: true; answer: Uint8Array } |
  * (option A), which is also the fallback when a pool object cannot be
  * reached.
  */
-function send(env: Env, t: Transport, la: Lookaside,
+function send(env: Env, st: State, t: Transport, la: Lookaside,
     admit: Admit | undefined): Send {
-	const direct = perQuery(t, admit);
+	/* A connection of our own: one connection, one origin query. */
+	const direct = perQuery(t, admit, () => st.history.add(
+	    originSeries(la.origin), t.now(), { connections: 1,
+	    originQueries: 1 }));
 	const pools = env.POOLS;
 	const p = la.pool;
 	if (pools === undefined || p === undefined)
@@ -123,6 +133,8 @@ export class State {
 	broken = false;
 	consent = new ConsentCache();
 	tokens = new Tokens();
+	/* Counts for History not yet reported (history.ts). */
+	history = new Batch();
 	unreported = 0;
 	closedUntil = 0;
 
@@ -205,6 +217,7 @@ async function answer(env: Env, st: State, t: Transport, host: string,
 	const la = cfg.lookaside.get(host);
 	if (la === undefined)
 		return text(421, `${host} is not a lookaside name here`);
+	st.history.add(lookasideSeries(host), t.now(), { queries: 1 });
 	if (!(await admitted(env, st, t.now())))
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
 		    code: EDE_NETWORK_ERROR,
@@ -232,7 +245,7 @@ async function answer(env: Env, st: State, t: Transport, host: string,
 	const out = stripHopByHop(query);
 	let got: Uint8Array;
 	try {
-		got = await forward(t, la, out.message, send(env, t, la, admit));
+		got = await forward(t, la, out.message, send(env, st, t, la, admit));
 	} catch (e) {
 		/*
 		 * The origin's connection limit: a transport-level "slow
@@ -255,6 +268,21 @@ async function answer(env: Env, st: State, t: Transport, host: string,
 	    minTtl(reply));
 }
 
+const POOLS_SHOWN = 24;
+
+/* The counts over time, for the front page, if History answers. */
+async function history(env: Env, la: Lookaside): Promise<View | undefined> {
+	const h = env.HISTORY;
+	if (h === undefined)
+		return undefined;
+	try {
+		return await h.get(h.idFromName("history")).view(
+		    lookasideSeries(la.host), originSeries(la.origin));
+	} catch {
+		return undefined;
+	}
+}
+
 /*
  * Each pool object's counts, for the front page, one per address and
  * shard; null where an object could not be reached.
@@ -268,6 +296,9 @@ async function poolStats(env: Env, la: Lookaside):
 	const out: Promise<PoolSummary>[] = [];
 	la.addresses.forEach((a, i) => {
 		for (let shard = 0; shard < p.shards; shard++) {
+			/* Within the Worker's subrequest limit (wrangler.jsonc). */
+			if (out.length >= POOLS_SHOWN)
+				return;
 			const id = `pool:${a.address}:${a.port}:${shard}`;
 			const name = la.hideAddresses ? `address ${i + 1}, shard ` +
 			    `${shard}` : `${a.address}:${a.port}:${shard}`;
@@ -279,8 +310,27 @@ async function poolStats(env: Env, la: Lookaside):
 	return Promise.all(out);
 }
 
+/*
+ * Handles a request, then sends History the isolate's counts if a
+ * batch is due, after the response, through wait (the Worker's
+ * waitUntil).
+ */
 export async function handleRequest(req: Request, env: Env, t: Transport,
-    st: State): Promise<Response> {
+    st: State, wait: (p: Promise<unknown>) => void = () => {}):
+    Promise<Response> {
+	try {
+		return await respond(req, env, t, st);
+	} finally {
+		const rows = st.history.take(t.now());
+		const h = env.HISTORY;
+		if (rows !== undefined && h !== undefined)
+			wait(h.get(h.idFromName("history")).add(rows).catch(() =>
+			    st.history.restore(rows)));
+	}
+}
+
+async function respond(req: Request, env: Env, t: Transport, st: State):
+    Promise<Response> {
 	st.load(env);
 	const url = new URL(req.url);
 	const host = url.hostname.toLowerCase();
@@ -334,6 +384,7 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	    "jabley@strandkip.nl", broken: st.broken,
 	    consent: la === undefined ? undefined : st.consent.last(host),
 	    pools: la === undefined ? undefined : await poolStats(env, la),
+	    history: la === undefined ? undefined : await history(env, la),
 	    resolver: st.config?.resolver };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
