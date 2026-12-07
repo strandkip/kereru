@@ -209,9 +209,11 @@ change in what resolvers see is deliberate:
   server. Worth measuring, and worth a sentence in the draft if it
   holds.
 - **Method.** GET only, POST only, or both, to see what resolvers send.
+  Built (7 December 2026) as `post-only` and `get-only`; the other
+  method gets 405 with `Allow`.
 - **HTTP caching.** `Cache-Control` from the answer's TTLs (RFC 8484's
   advice), or `no-store`, since a resolver talking to an authority has
-  no use for an HTTP cache in between.
+  no use for an HTTP cache in between. Built as `no-store`.
 - **0-RTT.** TLS 1.3 early data is safe for DNS queries, which are
   idempotent. It is a zone setting at Cloudflare, so it applies to all
   lookaside names on that zone at once.
@@ -248,7 +250,7 @@ holds an example with RFC 2606 names and documentation addresses:
     "ns1-doh.example.net": {
       "origin": "ns1.example.org.",
       "addresses": ["192.0.2.53", "[2001:db8::53]:53"],
-      "experiments": []
+      "experiments": ["no-store"]
     }
   },
   "contact": "jabley@strandkip.nl"
@@ -389,6 +391,15 @@ idle timeout, if the origin gave one.
   to B, with `shards`, `sessions` and `perSession` (defaults 1, 4 and
   32); without it, the lookaside uses A. A location hint, to put each
   object near its origin, is not built yet.
+
+### Watching it
+
+With a pool, the front page shows each object's counts since it was
+made: sessions open, connections made, queries sent and answered,
+retries, and how many sessions closed for each reason (idle, drained,
+by the origin, a bad answer, unanswered, a failed write). Counts only:
+nothing about any one query. Queries a connection is the measure of
+whether sockets really outlive calls in production.
 
 ### What to measure
 

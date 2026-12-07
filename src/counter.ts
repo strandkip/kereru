@@ -34,7 +34,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env, PoolCall, PoolResult } from "./app.ts";
 import { type Lease, Tokens, Window } from "./lease.ts";
 import { poolDial } from "./net.ts";
-import { Pool, PoolError } from "./pool.ts";
+import { Pool, PoolError, type PoolStats } from "./pool.ts";
 
 export class QueryCounter extends DurableObject {
 	private hour = 0;
@@ -75,6 +75,11 @@ export class OriginPool extends DurableObject<Env> {
 	private pool: Pool | undefined;
 	private key = "";
 	private tokens = new Tokens();
+
+	/* For the front page; undefined until this object has had a query. */
+	async stats(): Promise<PoolStats | undefined> {
+		return this.pool?.stats();
+	}
 
 	async query(address: string, port: number, q: Uint8Array,
 	    o: PoolCall): Promise<PoolResult> {

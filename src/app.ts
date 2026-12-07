@@ -34,8 +34,9 @@ import { EDE_NETWORK_ERROR, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
 import { type Lease, Tokens } from "./lease.ts";
 import { type Admit, OriginError, RateLimited, type Send, forward,
     perQuery } from "./origin.ts";
-import type { Failure } from "./pool.ts";
-import { aboutHtml, aboutText, wantsHtml } from "./page.ts";
+import type { Failure, PoolStats } from "./pool.ts";
+import { type PoolSummary, aboutHtml, aboutText, wantsHtml } from
+    "./page.ts";
 import type { Transport } from "./transport.ts";
 
 interface RateLimit {
@@ -54,7 +55,8 @@ export interface Env {
 	POOLS?: {
 		idFromName(name: string): unknown;
 		get(id: unknown): { query(address: string, port: number,
-		    q: Uint8Array, o: PoolCall): Promise<PoolResult> };
+		    q: Uint8Array, o: PoolCall): Promise<PoolResult>;
+		    stats(): Promise<PoolStats | undefined> };
 	};
 	ORIGINS?: {
 		idFromName(name: string): unknown;
@@ -244,7 +246,29 @@ async function answer(env: Env, st: State, t: Transport, host: string,
 	let reply = setId(stripHopByHop(got).message, id(query));
 	if (out.padding)
 		reply = pad(reply);
-	return dns(reply, minTtl(reply));
+	return dns(reply, la.experiments.includes("no-store") ? null :
+	    minTtl(reply));
+}
+
+/*
+ * Each pool object's counts, for the front page, one per address and
+ * shard; null where an object could not be reached.
+ */
+async function poolStats(env: Env, la: Lookaside):
+    Promise<PoolSummary[] | undefined> {
+	const pools = env.POOLS;
+	const p = la.pool;
+	if (pools === undefined || p === undefined)
+		return undefined;
+	const out: Promise<PoolSummary>[] = [];
+	for (const a of la.addresses)
+		for (let shard = 0; shard < p.shards; shard++) {
+			const name = `${a.address}:${a.port}:${shard}`;
+			out.push(pools.get(pools.idFromName(`pool:${name}`)).stats()
+			    .then((stats) => ({ name, stats: stats ?? null }),
+			    () => ({ name, stats: null })));
+		}
+	return Promise.all(out);
 }
 
 export async function handleRequest(req: Request, env: Env, t: Transport,
@@ -253,6 +277,13 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	const url = new URL(req.url);
 	const host = url.hostname.toLowerCase();
 	if (url.pathname === DOH_PATH) {
+		const ex = st.config?.lookaside.get(host)?.experiments ?? [];
+		const only = ex.includes("post-only") ? "POST" :
+		    ex.includes("get-only") ? "GET" : undefined;
+		if (only !== undefined && req.method !== only &&
+		    (req.method === "GET" || req.method === "POST"))
+			return text(405, `this lookaside takes ${only} only, as ` +
+			    "an experiment; see / for what this is", { allow: only });
 		let query: Uint8Array | undefined;
 		if (req.method === "GET") {
 			const p = url.searchParams.get("dns");
@@ -293,7 +324,8 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	const la = st.config?.lookaside.get(host);
 	const about = { host, lookaside: la, contact: st.config?.contact ??
 	    "jabley@strandkip.nl", broken: st.broken,
-	    consent: la === undefined ? undefined : st.consent.last(host) };
+	    consent: la === undefined ? undefined : st.consent.last(host),
+	    pools: la === undefined ? undefined : await poolStats(env, la) };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
 		"content-type": html ? "text/html; charset=utf-8" :

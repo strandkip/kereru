@@ -52,7 +52,17 @@ export interface Lookaside {
 	connectionsPerSecond: number;
 	/* Option B: pipelined sessions in pool objects; absent for A. */
 	pool?: PoolConfig;
+	/* The DoH experiments switched on (design, "DoH experiments"). */
+	experiments: Experiment[];
 }
+
+/*
+ * post-only and get-only: the other method gets 405, to see what
+ * resolvers send. no-store: answers carry Cache-Control: no-store
+ * instead of a max-age from their TTLs.
+ */
+export const EXPERIMENTS = ["post-only", "get-only", "no-store"] as const;
+export type Experiment = typeof EXPERIMENTS[number];
 
 export interface PoolConfig {
 	shards: number;		/* pool objects per origin address */
@@ -204,7 +214,8 @@ export function parseConfig(text: string | undefined): Config {
 		if (!isObject(v))
 			throw new ConfigError(`${h}: must be an object`);
 		onlyKeys(v, ["origin", "addresses", "dohpath",
-		    "requireValidation", "connectionsPerSecond", "pool"], h);
+		    "requireValidation", "connectionsPerSecond", "pool",
+		    "experiments"], h);
 		if (typeof v.origin !== "string" ||
 		    !HOST.test(v.origin.toLowerCase().replace(/\.$/, "")))
 			throw new ConfigError(`${h}: origin must be a host name`);
@@ -242,7 +253,8 @@ export function parseConfig(text: string | undefined): Config {
 				    "origin, one limit");
 		lookaside.set(host, { host, origin, addresses, dohpath,
 		    requireValidation: rv, connectionsPerSecond: cps,
-		    pool: v.pool === undefined ? undefined : parsePool(v.pool, h) });
+		    pool: v.pool === undefined ? undefined : parsePool(v.pool, h),
+		    experiments: parseExperiments(v.experiments ?? [], h) });
 	}
 	return { resolver, lookaside, contact: j.contact };
 }
@@ -271,4 +283,22 @@ function parsePool(v: unknown, h: string): PoolConfig {
 		perSession: whole(v.perSession, 32, 1, 256,
 		    `${h}: pool.perSession`),
 	};
+}
+
+function parseExperiments(v: unknown, h: string): Experiment[] {
+	if (!Array.isArray(v))
+		throw new ConfigError(`${h}: experiments must be a list`);
+	const out: Experiment[] = [];
+	for (const x of v) {
+		if (!(EXPERIMENTS as readonly unknown[]).includes(x))
+			throw new ConfigError(`${h}: unknown experiment ` +
+			    `${JSON.stringify(x)}; known: ${EXPERIMENTS.join(", ")}`);
+		if (out.includes(x as Experiment))
+			throw new ConfigError(`${h}: experiment ${x} listed twice`);
+		out.push(x as Experiment);
+	}
+	if (out.includes("post-only") && out.includes("get-only"))
+		throw new ConfigError(`${h}: post-only and get-only together ` +
+		    "would refuse every query");
+	return out;
 }

@@ -43,6 +43,10 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    objects per origin address (1 to 16), sessions per shard (1 to 16),
    and queries in flight per session (1 to 256), so the origin sees at
    most shards times sessions connections from the pool.
+   `experiments` is a list of DoH experiments to switch on for the
+   lookaside, none by default: `post-only` or `get-only` (the other
+   method gets 405), and `no-store` (answers carry
+   `Cache-Control: no-store` rather than a max-age).
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).
@@ -56,5 +60,13 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    Objects, but each is account-wide: reaching it stops every Worker
    on the account, not only this one.
 
-Try it with a DoH client, for example `kdig @doh.example.net +https
-example.org SOA`.
+Try it with a DoH client, for example:
+
+    kdig @doh.example.net example.org SOA +https +tls-hostname=doh.example.net
+
+Without `+tls-hostname`, kdig from MacPorts failed the TLS handshake
+with Cloudflare over IPv6 (December 2026), though IPv4 worked.
+
+The front page, `https://doh.example.net/` or `/llms.txt`, says how
+queries reach the origin; with a pool, it gives each pool object's
+counts: sessions open, opened, queries, and why sessions closed.

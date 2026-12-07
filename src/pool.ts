@@ -127,8 +127,27 @@ class Session {
 	}
 }
 
+/*
+ * Counts since the pool was made, for the front page: how many
+ * sessions were opened and why they closed, and how many queries they
+ * carried. Nothing about any one query.
+ */
+export interface PoolStats {
+	since: number;		/* when the pool was made, ms */
+	open: number;		/* sessions open or opening now */
+	opened: number;		/* connections made */
+	queries: number;	/* queries sent, retries included */
+	answered: number;
+	retried: number;
+	closed: Record<CloseReason, number>;
+}
+
+export type CloseReason = "idle" | "drained" | "origin" | "bad" |
+    "unanswered" | "write";
+
 export class Pool {
 	private sessions: Session[] = [];
+	private counts: PoolStats;
 	private backoffUntil = 0;
 	private waiters = 0;
 	private address: string;
@@ -150,6 +169,14 @@ export class Pool {
 		this.random16 = random16;
 		this.o = { ...POOL_DEFAULTS, ...o };
 		this.admit = admit;
+		this.counts = { since: clock.now(), open: 0, opened: 0, queries: 0,
+		    answered: 0, retried: 0, closed: { idle: 0, drained: 0,
+		    origin: 0, bad: 0, unanswered: 0, write: 0 } };
+	}
+
+	stats(): PoolStats {
+		return { ...this.counts, open: this.sessions.length,
+		    closed: { ...this.counts.closed } };
 	}
 
 	/* For the tests and the page: sessions open or opening. */
@@ -206,7 +233,7 @@ export class Pool {
 	 * open more.
 	 */
 	private async open(): Promise<Session> {
-			/*
+		/*
 		 * Back-off stops new connections only: sessions already open
 		 * go on taking queries.
 		 */
@@ -234,7 +261,8 @@ export class Pool {
 				}
 				try {
 					s.conn = await this.dial(this.address, this.port,
-					    (b) => this.data(s, b), () => this.ended(s));
+					    (b) => this.data(s, b), () => this.ended(s, "origin"));
+					this.counts.opened++;
 				} catch {
 					this.backoffUntil = this.clock.now() +
 					    this.o.backoffMs;
@@ -271,6 +299,9 @@ export class Pool {
 		this.clock.clear(s.idleTimer);
 		s.idleTimer = undefined;
 		s.sent++;
+		this.counts.queries++;
+		if (retried)
+			this.counts.retried++;
 		if (s.sent >= this.o.maxQueries ||
 		    this.clock.now() - s.opened >= this.o.maxAgeMs)
 			s.draining = true;
@@ -282,7 +313,7 @@ export class Pool {
 				reject(new PoolError("origin", "no answer within " +
 				    `${this.o.deadlineMs} ms`));
 				if (++s.missed >= DEAD_AFTER)
-					this.close(s);
+					this.close(s, "unanswered");
 				else
 					this.settle(s);
 			}) };
@@ -291,7 +322,7 @@ export class Pool {
 			framed[0] = sent.length >> 8;
 			framed[1] = sent.length & 0xff;
 			framed.set(sent, 2);
-			s.conn!.write(framed).catch(() => this.close(s));
+			s.conn!.write(framed).catch(() => this.close(s, "write"));
 		});
 	}
 
@@ -309,7 +340,7 @@ export class Pool {
 			const m = s.buf.slice(2, n + 2);
 			s.buf = s.buf.slice(n + 2);
 			if (m.length < 2) {
-				this.close(s);
+				this.close(s, "bad");
 				return;
 			}
 			const mid = id(m);
@@ -318,7 +349,7 @@ export class Pool {
 			const p = s.pending.get(mid);
 			if (p === undefined || matches(p.sent, m) !== null) {
 				/* An answer to nothing we asked: trust nothing here. */
-				this.close(s);
+				this.close(s, "bad");
 				return;
 			}
 			s.pending.delete(mid);
@@ -327,6 +358,7 @@ export class Pool {
 			const k = keepaliveMs(m);
 			if (k !== undefined)
 				s.idleMs = Math.max(0, k - IDLE_MARGIN_MS);
+			this.counts.answered++;
 			p.resolve(m);
 		}
 		/* Never more than a frame: the length field is 16 bits. */
@@ -338,21 +370,21 @@ export class Pool {
 		if (s.closed || s.inFlight > 0)
 			return;
 		if (s.draining) {
-			this.close(s);
+			this.close(s, "drained");
 			return;
 		}
 		this.clock.clear(s.idleTimer);
 		s.idleTimer = this.clock.set(s.idleMs, () => {
 			if (s.inFlight === 0)
-				this.close(s);
+				this.close(s, "idle");
 		});
 	}
 
-	private close(s: Session): void {
+	private close(s: Session, why: CloseReason): void {
 		if (s.closed)
 			return;
 		s.conn?.close();
-		this.ended(s);
+		this.ended(s, why);
 	}
 
 	/*
@@ -360,10 +392,12 @@ export class Pool {
 	 * waiting are sent once more on another session; a query already
 	 * retried fails.
 	 */
-	private ended(s: Session): void {
+	private ended(s: Session, why?: CloseReason): void {
 		if (s.closed)
 			return;
 		s.closed = true;
+		if (why !== undefined)
+			this.counts.closed[why]++;
 		this.clock.clear(s.idleTimer);
 		this.sessions = this.sessions.filter((x) => x !== s);
 		const left = [...s.pending.values()];

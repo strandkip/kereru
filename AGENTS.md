@@ -75,8 +75,8 @@ flags, RCODEs, EDNS and padding right to the RFC.
 ## Not built yet
 
 - A location hint for pool objects, to place them near the origin.
-- The DoH experiments in the design, each to be a flag per lookaside
-  name, off by default.
+- The origin in the path, the one DoH experiment that changes the
+  configuration's shape; to be agreed with the maintainer first.
 - Comparing configured origin addresses with the live A and AAAA
   records (`make check-config` only checks the file today).
 
