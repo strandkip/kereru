@@ -1,0 +1,395 @@
+/*
+ * Copyright (c) 2026 Joe Abley
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * Where any part of this software is not protected by copyright, the
+ * author claims no rights in it, and anyone may use, copy, modify and
+ * distribute it for any purpose without restriction. The disclaimer
+ * above applies to it too.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Env, State, fromBase64url, handleRequest } from
+    "../src/app.ts";
+import { Window } from "../src/lease.ts";
+import { O_COOKIE, O_EDE, O_PADDING, layout, options } from "../src/msg.ts";
+import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
+    "./helpers.ts";
+
+const HOST = "doh.example.net";
+const CONFIG = JSON.stringify({
+	lookaside: {
+		[HOST]: { origin: "ns1.example.org",
+		    addresses: ["192.0.2.53", "198.51.100.53", "203.0.113.53"],
+		    connectionsPerSecond: 3 },
+	},
+	contact: "hostmaster@example.org",
+});
+
+/* The resolver's answer naming HOST, or as varied. */
+function consent(q: Uint8Array, o: { target?: string; alpn?: string[];
+    path?: string; ad?: boolean; ttl?: number; rcode?: number } = {}):
+    Uint8Array {
+	const r = reply(q, { answer: [rr({ owner: [0xc0, 12], type: 64,
+	    ttl: o.ttl ?? 600, rdata: svcb(1, o.target ?? HOST,
+	    [alpn(...(o.alpn ?? ["h2", "h3"])),
+	    dohpath(o.path ?? "/dns-query{?dns}")]) })] }, o.rcode ?? 0);
+	r[2] &= ~0x04;		/* not authoritative: a resolver */
+	if (o.ad)
+		r[3] |= 0x20;
+	return r;
+}
+
+function setup(o: { config?: string; resolver?: FakeNet["resolver"];
+    origin?: FakeNet["origin"]; env?: Partial<Env> } = {}) {
+	const net = new FakeNet(o.origin ?? ((q) => reply(q)),
+	    o.resolver ?? ((q) => consent(q)));
+	const env: Env = { KERERU_CONFIG: o.config ?? CONFIG, ...o.env };
+	const st = new State();
+	const post = async (body: Uint8Array, host = HOST) => handleRequest(
+	    new Request(`https://${host}/dns-query`, { method: "POST",
+	    headers: { "content-type": "application/dns-message" }, body }),
+	    env, net, st);
+	const get = (path: string, init: RequestInit = {}, host = HOST) =>
+	    handleRequest(new Request(`https://${host}${path}`, init), env, net,
+	    st);
+	return { net, env, st, post, get };
+}
+
+const body = async (r: Response) => new Uint8Array(await r.arrayBuffer());
+
+function ede(m: Uint8Array): { code: number; text: string } | undefined {
+	const l = layout(m);
+	const e = l.opt === undefined ? undefined :
+	    options(m, l.opt).find((x) => x.code === O_EDE);
+	return e === undefined ? undefined : { code: (e.data[0] << 8) |
+	    e.data[1], text: new TextDecoder().decode(e.data.subarray(2)) };
+}
+
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+test("a query is forwarded and answered, hop-by-hop options handled", async () => {
+	const { net, post } = setup({ origin: (q) => reply(q, {
+	    answer: [rr({ owner: [0xc0, 12], type: 1, ttl: 120,
+	    rdata: [192, 0, 2, 1] })],
+	    additional: [opt([[O_COOKIE, Array(24).fill(7)], [3, [1, 2]]])] }) });
+	const q = msg({ id: 0x0000, additional: [opt([[O_COOKIE,
+	    Array(8).fill(1)], [O_PADDING, [0, 0]], [3, []]], true)] });
+	const r = await post(q);
+	assert.equal(r.status, 200);
+	assert.equal(r.headers.get("content-type"), "application/dns-message");
+	assert.equal(r.headers.get("cache-control"), "max-age=120");
+	assert.equal(net.sent.length, 1);
+	const sent = net.sent[0].query;
+	/* The origin got a fresh ID and no cookie or padding, NSID kept. */
+	assert.notEqual(hex(sent.subarray(0, 2)), "0000");
+	assert.equal(hex(sent.subarray(2)), hex(msg({ additional: [opt([[3,
+	    []]], true)] }).subarray(2)));
+	const a = await body(r);
+	assert.equal(hex(a.subarray(0, 2)), "0000");
+	assert.equal(a.length % 468, 0);
+	const o = options(a, layout(a).opt!);
+	assert.deepEqual(o.map((x) => x.code), [3, O_PADDING]);
+	assert.deepEqual(Array.from(o[0].data), [1, 2]);
+});
+
+test("GET with base64url works the same", async () => {
+	const { get, net } = setup();
+	const q = msg({ id: 0xabcd });
+	const r = await get(`/dns-query?dns=${b64url(q)}`);
+	assert.equal(r.status, 200);
+	const a = await body(r);
+	assert.equal(hex(a.subarray(0, 2)), "abcd");
+	assert.equal(net.sent.length, 1);
+	assert.equal(hex(fromBase64url(b64url(q)) ?? new Uint8Array()), hex(q));
+	assert.equal(fromBase64url("a+b="), undefined);
+	assert.equal(fromBase64url("abcde"), undefined);
+});
+
+test("the origin's answers pass through, REFUSED and FORMERR included", async () => {
+	for (const rc of [1, 3, 4, 5]) {
+		const { post } = setup({ origin: (q) => reply(q, {}, rc) });
+		const q = msg({ id: 7 });
+		const a = await body(await post(q));
+		assert.equal(a[3] & 0x0f, rc);
+		assert.equal(hex(a.subarray(2)), hex(reply(q, {}, rc).subarray(2)));
+	}
+	/* A query kereru cannot read past the header still goes. */
+	const { post, net } = setup({ origin: (q) => Uint8Array.from([q[0], q[1],
+	    0x80, 1, 0, 0, 0, 0, 0, 0, 0, 0]) });
+	const junk = Uint8Array.from([0, 9, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 99]);
+	const a = await body(await post(junk));
+	assert.equal(net.sent.length, 1);
+	assert.equal(a[3], 1);
+	assert.equal(hex(a.subarray(0, 2)), "0009");
+});
+
+test("bad answers are tried at most twice, then SERVFAIL", async () => {
+	const { post, net } = setup({ origin: (q) => {
+		const r = reply(q);
+		r[1] ^= 1;	/* wrong ID */
+		return r;
+	} });
+	const a = await body(await post(msg({ id: 1 })));
+	assert.equal(net.sent.length, 2);
+	assert.notEqual(net.sent[0].address, net.sent[1].address);
+	assert.equal(a[3] & 0x0f, 2);
+	assert.equal(ede(a), undefined);
+	for (const bad of [
+		(q: Uint8Array) => reply(msg({ id: (q[0] << 8) | q[1],
+		    qname: "other.example.org" })),
+		(q: Uint8Array) => Uint8Array.from([...q]),	/* QR clear */
+		(q: Uint8Array) => q.subarray(0, 5),
+		(q: Uint8Array) => {	/* wrong opcode */
+			const r = reply(q);
+			r[2] |= 0x10;
+			return r;
+		},
+		() => { throw new Error("connection refused"); },
+	]) {
+		const s = setup({ origin: bad });
+		const r = await body(await s.post(msg({})));
+		assert.equal(r[3] & 0x0f, 2);
+		assert.equal(s.net.sent.length, 2);
+	}
+	/* One bad address, one good: answered. */
+	const s = setup({ origin: (q, addr) => addr === "192.0.2.53" ?
+	    Uint8Array.from([]) : reply(q) });
+	const r = await body(await s.post(msg({ id: 5 })));
+	assert.equal(r[3] & 0x0f, 0);
+	/* An error with no question is accepted. */
+	const n = setup({ origin: (q) => Uint8Array.from([q[0], q[1], 0x80, 4,
+	    0, 0, 0, 0, 0, 0, 0, 0]) });
+	assert.equal((await body(await n.post(msg({}))))[3], 4);
+	assert.equal(n.net.sent.length, 1);
+});
+
+test("zone transfers are refused here, never forwarded", async () => {
+	for (const qtype of [251, 252]) {
+		const { post, net } = setup();
+		const a = await body(await post(msg({ qtype, additional:
+		    [opt([])] })));
+		assert.equal(a[3] & 0x0f, 5);
+		assert.equal(ede(a)?.code, 18);
+		assert.equal(net.sent.length, 0);
+	}
+});
+
+test("without consent, everything is REFUSED and nothing forwarded", async () => {
+	const cases: [string, FakeNet["resolver"]][] = [
+		["no record", (q) => reply(q)],
+		["wrong target", (q) => consent(q, { target: "other.example.net" })],
+		["wrong alpn", (q) => consent(q, { alpn: ["dot"] })],
+		["wrong dohpath", (q) => consent(q, { path: "/q{?dns}" })],
+		["AliasMode", (q) => {
+			const r = consent(q);
+			const rd = svcb(1, HOST, [alpn("h2", "h3"),
+			    dohpath("/dns-query{?dns}")]);
+			r[r.length - rd.length + 1] = 0;	/* priority 0 */
+			return r;
+		}],
+		["wrong owner", (q) => {
+			const r = reply(q, { answer: [rr({ owner: [4, 95, 100,
+			    110, 115, 3, 110, 115, 50, 0], type: 64,
+			    rdata: svcb(1, HOST, [alpn("h2"),
+			    dohpath("/dns-query{?dns}")]) })] });
+			return r;
+		}],
+		["NXDOMAIN", (q) => consent(q, { rcode: 3 })],
+		["SERVFAIL", (q) => consent(q, { rcode: 2 })],
+		["resolver down", () => { throw new Error("timeout"); }],
+		["garbage", () => Uint8Array.from([1, 2, 3])],
+	];
+	for (const [what, resolver] of cases) {
+		const { post, net } = setup({ resolver });
+		const a = await body(await post(msg({ additional: [opt([])] })));
+		assert.equal(a[3] & 0x0f, 5, what);
+		const e = ede(a);
+		assert.equal(e?.code, 18, what);
+		assert.match(e?.text ?? "", /_dns\.ns1\.example\.org\./, what);
+		assert.equal(net.sent.length, 0, what);
+	}
+	/* The question asked of the resolver. */
+	const { post, net } = setup();
+	await post(msg({}));
+	assert.equal(net.dohSent[0].url, "https://cloudflare-dns.com/dns-query");
+	const l = layout(net.dohSent[0].query);
+	assert.equal(l.qtype, 64);
+	assert.equal(hex(net.dohSent[0].query.subarray(12, 12 + 22)),
+	    hex(Uint8Array.from([4, 95, 100, 110, 115, 3, 110, 115, 49, 7, 101,
+	    120, 97, 109, 112, 108, 101, 3, 111, 114, 103, 0])));
+});
+
+test("requireValidation wants the AD bit", async () => {
+	const cfg = JSON.parse(CONFIG);
+	cfg.lookaside[HOST].requireValidation = true;
+	const no = setup({ config: JSON.stringify(cfg) });
+	const a = await body(await no.post(msg({ additional: [opt([])] })));
+	assert.equal(a[3] & 0x0f, 5);
+	assert.match(ede(a)?.text ?? "", /not DNSSEC-validated/);
+	const yes = setup({ config: JSON.stringify(cfg),
+	    resolver: (q) => consent(q, { ad: true }) });
+	assert.equal((await body(await yes.post(msg({}))))[3] & 0x0f, 0);
+});
+
+test("consent is cached for the TTL, between a minute and an hour", async () => {
+	const { post, net } = setup({ resolver: (q) => consent(q, { ttl: 10 }) });
+	await post(msg({}));
+	await post(msg({}));
+	assert.equal(net.dohSent.length, 1);
+	net.clock += 59_000;
+	await post(msg({}));
+	assert.equal(net.dohSent.length, 1);
+	net.clock += 2_000;
+	await post(msg({}));
+	assert.equal(net.dohSent.length, 2);
+	const big = setup({ resolver: (q) => consent(q, { ttl: 86400 }) });
+	await big.post(msg({}));
+	big.net.clock += 3_601_000;
+	await big.post(msg({}));
+	assert.equal(big.net.dohSent.length, 2);
+	/* A failure is retried after a minute, and consent then holds. */
+	let up = false;
+	const f = setup({ resolver: (q) => {
+		if (!up)
+			throw new Error("down");
+		return consent(q);
+	} });
+	assert.equal((await body(await f.post(msg({}))))[3] & 0x0f, 5);
+	up = true;
+	assert.equal((await body(await f.post(msg({}))))[3] & 0x0f, 5);
+	f.net.clock += 30_000;
+	assert.equal((await body(await f.post(msg({}))))[3] & 0x0f, 5);
+	f.net.clock += 31_000;
+	assert.equal((await body(await f.post(msg({}))))[3] & 0x0f, 0);
+});
+
+test("HTTP errors: methods, types, sizes, hosts", async () => {
+	const { get, post } = setup();
+	assert.equal((await get("/dns-query")).status, 400);
+	assert.equal((await get("/dns-query?dns=!!")).status, 400);
+	assert.equal((await get("/dns-query", { method: "PUT" })).status, 405);
+	assert.equal((await get("/dns-query", { method: "POST",
+	    headers: { "content-type": "text/plain" }, body: "x" })).status, 415);
+	assert.equal((await post(new Uint8Array(65536))).status, 413);
+	assert.equal((await post(new Uint8Array(11))).status, 400);
+	const resp = msg({});
+	resp[2] |= 0x80;
+	assert.equal((await post(resp)).status, 400);
+	assert.equal((await post(msg({}), "other.example.net")).status, 421);
+	assert.equal((await get("/nothing")).status, 404);
+	assert.equal((await get("/", { method: "POST" })).status, 405);
+});
+
+test("the per-client limit gives 429", async () => {
+	const keys: string[] = [];
+	const { post } = setup({ env: { LIMITER: { limit: async (o) => {
+		keys.push(o.key);
+		return { success: false };
+	} } } });
+	const r = await post(msg({}));
+	assert.equal(r.status, 429);
+	assert.equal(r.headers.get("retry-after"), "60");
+	assert.deepEqual(keys, ["unknown"]);
+});
+
+test("the origin's connection limit gives 429, and fails closed", async () => {
+	const w = new Window();
+	let clock = 0;
+	const env: Partial<Env> = { ORIGINS: {
+		idFromName: (n: string) => n,
+		get: (id: unknown) => ({ lease: async (want: number,
+		    limit: number) => {
+			assert.equal(id, "ns1.example.org.");
+			return w.lease(clock, want, limit);
+		} }),
+	} };
+	const s = setup({ env });
+	clock = s.net.clock;
+	for (let i = 0; i < 3; i++)
+		assert.equal((await s.post(msg({}))).status, 200);
+	const r = await s.post(msg({}));
+	assert.equal(r.status, 429);
+	assert.equal(r.headers.get("retry-after"), "1");
+	assert.equal(s.net.sent.length, 3);
+	/* A retry needs a token too. */
+	const w2 = new Window();
+	const bad = setup({ origin: () => { throw new Error("reset"); },
+	    env: { ORIGINS: { idFromName: (n: string) => n, get: () => ({
+	    lease: async (want: number) => w2.lease(clock, want, 1) }) } } });
+	const r2 = await bad.post(msg({}));
+	assert.equal(r2.status, 429);
+	assert.equal(bad.net.sent.length, 1);
+	const down = setup({ env: { ORIGINS: { idFromName: (n: string) => n,
+	    get: () => ({ lease: async () => { throw new Error("no DO"); } }) } } });
+	const r3 = await down.post(msg({}));
+	assert.equal(r3.status, 503);
+	assert.equal(down.net.sent.length, 0);
+});
+
+test("the hourly ceiling closes the isolate until the hour turns", async () => {
+	let allow = true, reports = 0;
+	const s = setup({ env: { QUERIES: { idFromName: (n: string) => n,
+	    get: () => ({ admit: async (n: number) => {
+		    assert.equal(n, 100);
+		    reports++;
+		    return allow;
+	    } }) } } });
+	for (let i = 0; i < 99; i++)
+		await s.post(msg({}));
+	assert.equal(reports, 0);
+	allow = false;
+	const a = await body(await s.post(msg({ additional: [opt([])] })));
+	assert.equal(reports, 1);
+	assert.equal(a[3] & 0x0f, 2);
+	assert.equal(ede(a)?.code, 23);
+	const sent = s.net.sent.length;
+	await s.post(msg({}));
+	assert.equal(s.net.sent.length, sent);
+	s.net.clock += 3_600_000;
+	allow = true;
+	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 0);
+});
+
+test("a broken configuration gives SERVFAIL and says so", async () => {
+	const { post, get, net } = setup({ config: "{\"lookaside\": 1}" });
+	const a = await body(await post(msg({})));
+	assert.equal(a[3] & 0x0f, 2);
+	assert.equal(net.sent.length + net.dohSent.length, 0);
+	assert.match(await (await get("/")).text(), /configuration is invalid/);
+});
+
+test("the pages describe the lookaside, its record and its status", async () => {
+	const { get, post } = setup();
+	const t = await (await get("/")).text();
+	assert.match(t, /stands in for the name server ns1\.example\.org\./);
+	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/dns-query\{\?dns\}/);
+	assert.match(t, /not checked yet/);
+	assert.match(t, /github\.com\/strandkip\/kereru/);
+	assert.match(t, /hostmaster@example\.org/);
+	await post(msg({}));
+	assert.match(await (await get("/llms.txt")).text(), /That record is found/);
+	const h = await get("/", { headers: { accept: "text/html" } });
+	assert.equal(h.headers.get("content-type"), "text/html; charset=utf-8");
+	assert.match(h.headers.get("content-security-policy") ?? "",
+	    /default-src 'none'/);
+	const html = await h.text();
+	assert.doesNotMatch(html, /<script/i);
+	assert.match(html, /<pre>_dns\.ns1/);
+	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
+	assert.match(other, /is not a lookaside name/);
+	assert.equal((await get("/", { method: "HEAD" })).body, null);
+});

@@ -1,2 +1,90 @@
 # kereru
-Volcanoes and pirates and OOTS! Oh my. 
+
+Volcanoes and pirates and OOTS! Oh my.
+
+kereru is a DNS over HTTPS ([RFC 8484](https://www.rfc-editor.org/rfc/rfc8484))
+lookaside server for authoritative DNS, on Cloudflare Workers. It
+stands in for one ordinary name server, its *origin*, for resolvers
+taking part in experiments with
+[draft-johani-dnsop-transport-signaling](https://datatracker.ietf.org/doc/draft-johani-dnsop-transport-signaling/),
+which lets a name server's operator say, with SVCB records at
+`_dns.<name server>`, that a separate server offers an encrypted
+transport on its behalf. kereru is such a server, for DoH.
+
+The kereru is the New Zealand wood pigeon, and pigeons carry other
+people's messages.
+
+## What it does
+
+- It forwards every DoH query to its origin over DNS over TCP and
+  returns the origin's answer as it came: flags, RCODE, records, TTLs
+  and signatures. It changes only the message ID and the EDNS options
+  that belong to a connection rather than a query (COOKIE,
+  edns-tcp-keepalive, Padding), and pads answers as RFC 8467 asks when
+  the client asked for padding.
+- It keeps no list of zones. Names the origin is not authoritative for
+  get the origin's own answer, normally REFUSED.
+- It answers only while the origin's operator publishes an SVCB record
+  naming it, such as
+
+      _dns.ns1.example.org. 3600 IN SVCB 1 doh.example.net. alpn=h2,h3 dohpath=/dns-query{?dns}
+
+  checked through a validating resolver and believed for the record's
+  TTL, between a minute and an hour. Without one, every query gets
+  REFUSED with Extended DNS Error 18 saying what is missing. Nobody can
+  point kereru at a name server whose operator did not ask for it.
+- It refuses zone transfers itself, since one DoH answer cannot carry
+  several messages.
+- Anything over HTTPS that is not a DoH query gets a description of
+  what this is, as HTML for browsers and plain text for programs, at
+  `/` and `/llms.txt`.
+
+One Worker can carry many lookaside names, each a custom domain
+standing in for its own origin. The design, and why, is in
+[docs/decisions/0002-design.md](docs/decisions/0002-design.md).
+
+## Limits
+
+- 600 queries a minute per client address; over that, HTTP 429.
+- New connections to each origin, a configured number a second across
+  the whole service (`connectionsPerSecond`, default 100); over that,
+  HTTP 429 with `Retry-After: 1`, so that resolvers fall back to
+  ordinary DNS for a moment rather than caching a failure.
+- A ceiling of 1,000,000 queries an hour for the whole service.
+
+## Privacy and retention
+
+Nothing is kept. No queries, answers or addresses are logged or
+stored: Workers Logs are off and nothing is written anywhere. A rate
+limiter counts queries per client address for a minute, and counters
+in memory total the service's queries per hour and each origin's
+connections per second. Cloudflare keeps its own aggregate request
+counts for the service, which kereru cannot switch off.
+
+## Problems and suggestions
+
+If it doesn't seem to work, or you have an idea, open an
+[issue](https://github.com/strandkip/kereru/issues) or a pull request,
+or send e-mail to jabley@strandkip.nl. The front page says the same.
+
+## Building and testing
+
+    make test        # Node.js 22.6 or later, nothing else
+    npm ci && make check
+
+`make test` runs the tests, including a short fuzzing run, and checks
+the licence headers; `make fuzz` fuzzes for longer. `make check` adds
+the type check and a dry-run build. `make check-config
+CONFIG=file.json` checks a configuration before it goes into the
+Worker. Deploying is described in [docs/setup.md](docs/setup.md).
+
+## Licence
+
+ISC; see [LICENCE](LICENCE). The code was written mostly with an AI
+model (Claude, by Anthropic), and it is not settled whether copyright
+applies to such code. Where it does, these are the terms, and where it
+does not, nothing restricts its use: the end of LICENCE says so.
+
+This repository follows the
+[Strandkip conventions](https://github.com/strandkip/conventions),
+except where [docs/decisions](docs/decisions/) says otherwise.

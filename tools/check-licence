@@ -1,0 +1,102 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Joe Abley
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# Where any part of this software is not protected by copyright, the
+# author claims no rights in it, and anyone may use, copy, modify and
+# distribute it for any purpose without restriction. The disclaimer
+# above applies to it too.
+#
+# check-licence: check that a git repository has an ISC LICENCE file,
+# ending with the paragraph for parts in which no copyright subsists,
+# and that every source file it tracks carries the ISC permission notice
+# followed by that paragraph.
+#
+# usage: check-licence [directory]
+#
+# Source files are C and headers, shell, awk and Python, Makefiles,
+# manual pages, and anything with a #! line. Files listed, one shell
+# pattern per line, in .licence-ignore at the top of the repository are
+# skipped: use it for code from elsewhere that keeps its own licence.
+# Exits 0 if all is well, 1 if anything is missing, 2 on usage errors.
+
+set -u
+
+notice='Permission to use, copy, modify, and(/or)? distribute this software'
+noclaim='not protected by copyright, the'
+
+dir=${1:-.}
+cd "$dir" 2>/dev/null || { echo "check-licence: no such directory: $dir" >&2; exit 2; }
+top=$(git rev-parse --show-toplevel 2>/dev/null) ||
+    { echo "check-licence: not a git repository: $dir" >&2; exit 2; }
+cd "$top" || exit 2
+
+status=0
+
+if [ ! -f LICENCE ]; then
+	echo "LICENCE: missing"
+	status=1
+elif ! grep -Eq "$notice" LICENCE; then
+	echo "LICENCE: not the ISC licence"
+	status=1
+elif ! grep -q "$noclaim" LICENCE; then
+	echo "LICENCE: no paragraph for parts without copyright"
+	status=1
+fi
+
+ignored() {
+	[ -f .licence-ignore ] || return 1
+	while IFS= read -r pat; do
+		case $pat in
+		''|'#'*) continue ;;
+		esac
+		# Unquoted on purpose: the pattern is a shell pattern.
+		# shellcheck disable=SC2254
+		case $1 in
+		$pat) return 0 ;;
+		esac
+	done <.licence-ignore
+	return 1
+}
+
+is_source() {
+	case $1 in
+	*.c|*.h|*.sh|*.awk|*.py|*.[1-9]|Makefile|*/Makefile|*.mk)
+		return 0 ;;
+	esac
+	[ -f "$1" ] || return 1
+	IFS= read -r first <"$1" 2>/dev/null || return 1
+	case $first in
+	'#!'*) return 0 ;;
+	esac
+	return 1
+}
+
+list=$(mktemp) || exit 2
+trap 'rm -f "$list"' EXIT
+git ls-files >"$list" || exit 2
+while IFS= read -r f; do
+	is_source "$f" || continue
+	ignored "$f" && continue
+	if ! head -n 40 "$f" | grep -Eq "$notice"; then
+		echo "$f: no licence header"
+		status=1
+	elif ! head -n 40 "$f" | grep -q "$noclaim"; then
+		echo "$f: no paragraph for parts without copyright in its header"
+		status=1
+	fi
+done <"$list"
+
+exit $status
