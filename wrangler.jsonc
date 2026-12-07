@@ -12,9 +12,11 @@
 	// Run near the origins, so that a connection per query is cheap
 	// (docs/decisions/0002, "Connections to the origin", option A).
 	"placement": { "mode": "smart" },
-	// The configuration, KERERU_CONFIG, is a secret, set with
-	// `npx wrangler secret put KERERU_CONFIG`: it names origin
-	// addresses, which stay out of the repository.
+	// The configuration, KERERU_CONFIG, is set in the dashboard, as a
+	// JSON variable (or a secret): it names origin addresses, which
+	// stay out of the repository. Without keep_vars, every deploy
+	// would delete a dashboard variable, since it is not listed here.
+	"keep_vars": true,
 	//
 	// Per client address, 600 queries a minute. namespace_id is any
 	// number unique within the account. Must agree with src/limits.ts.

@@ -19,7 +19,8 @@ flags, RCODEs, EDNS and padding right to the RFC.
 - `src/msg.ts`: the message code: walking a message, finding the
   question and the OPT record, removing hop-by-hop options, padding,
   answers kereru makes itself, TTLs, SVCB.
-- `src/config.ts`: the KERERU_CONFIG secret, checked strictly.
+- `src/config.ts`: the KERERU_CONFIG variable (JSON, or text from a
+  secret), checked strictly.
 - `src/consent.ts`: the `_dns` SVCB check and its cache.
 - `src/origin.ts`: forwarding to the origin and checking the answer
   (option A, one connection per query).
@@ -70,7 +71,9 @@ flags, RCODEs, EDNS and padding right to the RFC.
   imports name the `.ts` file.
 - No runtime dependencies. Development dependencies are pinned exactly.
 - No real host names, origin addresses or keys in the repository: the
-  configuration is a Worker secret.
+  configuration is a dashboard variable, kept across deploys by
+  `keep_vars` (a JSON variable since 7 December 2026, so that the
+  maintainer can read it there).
 
 ## Not built yet
 

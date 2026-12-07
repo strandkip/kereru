@@ -44,7 +44,8 @@ interface RateLimit {
 }
 
 export interface Env {
-	KERERU_CONFIG?: string;
+	/* Text from a secret or text variable; an object from a JSON one. */
+	KERERU_CONFIG?: unknown;
 	/* Absent in the tests and in wrangler dev without bindings. */
 	LIMITER?: RateLimit;
 	QUERIES?: {
@@ -126,9 +127,13 @@ export class State {
 	closedUntil = 0;
 
 	load(env: Env): Config | undefined {
-		if (this.raw !== env.KERERU_CONFIG || (this.config === undefined &&
+		/* A JSON variable may be a new object each time: compare text. */
+		const v = env.KERERU_CONFIG;
+		const raw = v === undefined || typeof v === "string" ? v :
+		    JSON.stringify(v);
+		if (this.raw !== raw || (this.config === undefined &&
 		    !this.broken)) {
-			this.raw = env.KERERU_CONFIG;
+			this.raw = raw;
 			try {
 				this.config = parseConfig(env.KERERU_CONFIG);
 				this.broken = false;

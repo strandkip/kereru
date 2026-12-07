@@ -239,7 +239,9 @@ Any request that is not a DoH query gets a description:
 
 ## Configuration
 
-One JSON document, held as a Worker secret, not in the repository,
+One JSON document, held as a Worker variable set in the dashboard
+(type JSON, so that it can be read there; Joe, 7 December 2026), not
+in the repository,
 since origin addresses may belong to hidden servers and the conventions
 keep the maintainer's real hosts out of repositories. The repository
 holds an example with RFC 2606 names and documentation addresses:
