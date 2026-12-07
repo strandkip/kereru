@@ -584,3 +584,60 @@ test("64 KiB of garbage closes the session", async () => {
 	s.conns[1].hangUp();
 	await ra;
 });
+
+test("the pool counts connections, queries and why sessions closed",
+    async () => {
+	const s = setup({ idleMs: 1_000, deadlineMs: 100, maxQueries: 3 });
+	const zero = s.pool.stats();
+	assert.deepEqual(zero, { since: s.clock.t, open: 0, opened: 0,
+	    queries: 0, answered: 0, retried: 0, closed: { idle: 0, drained: 0,
+	    origin: 0, bad: 0, unanswered: 0, write: 0 } });
+	/* Idle. */
+	const a = s.pool.query(q());
+	await flush();
+	s.conns[0].answer(0);
+	await a;
+	await s.clock.advance(1_000);
+	/* Drained after three queries. */
+	for (let i = 0; i < 3; i++) {
+		const b = s.pool.query(q());
+		await flush();
+		s.conns[1].answer(i);
+		await b;
+	}
+	/* By the origin, with one query retried on the next session. */
+	const c = s.pool.query(q());
+	await flush();
+	s.conns[2].hangUp();
+	await flush();
+	/* A bad answer closes that one; the query has had its retry. */
+	const rc = rejects(c, "origin");
+	s.conns[3].send(reply(setId(q("x.example.org"),
+	    id(s.conns[3].frames[0]))));
+	await rc;
+	/* Unanswered three times. */
+	for (let i = 0; i < 3; i++) {
+		const d = rejects(s.pool.query(q()), "origin");
+		await flush();
+		await s.clock.advance(100);
+		await d;
+	}
+	/* A failed write. */
+	const e = s.pool.query(q());
+	await flush();
+	s.conns[5].write = async () => {
+		throw new Error("broken pipe");
+	};
+	const re = rejects(e, "origin");
+	const f = rejects(s.pool.query(q()), "origin");
+	await flush();
+	s.conns[6].hangUp();
+	await re;
+	await f;
+	/* A connection that never opens is not counted. */
+	s.failDial(true);
+	await rejects(s.pool.query(q()), "origin");
+	assert.deepEqual(s.pool.stats(), { since: zero.since, open: 0,
+	    opened: 7, queries: 13, answered: 4, retried: 3, closed: { idle: 1,
+	    drained: 1, origin: 2, bad: 1, unanswered: 1, write: 1 } });
+});

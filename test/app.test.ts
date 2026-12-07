@@ -24,6 +24,7 @@ import { test } from "node:test";
 import { type Env, type PoolCall, type PoolResult, State, fromBase64url,
     handleRequest } from "../src/app.ts";
 import { Window } from "../src/lease.ts";
+import type { PoolStats } from "../src/pool.ts";
 import { O_COOKIE, O_EDE, O_PADDING, layout, options, setId } from
     "../src/msg.ts";
 import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
@@ -414,8 +415,16 @@ test("with a pool, queries go through the address's pool object", async () => {
 				throw new Error("no pool object");
 			calls.push({ name, address, port, q, o });
 			return result(q);
+		}, stats: async () => {
+			if (!reachable)
+				throw new Error("no pool object");
+			return String(name).endsWith(":0") ? stats : undefined;
 		} }),
 	};
+	const stats: PoolStats = { since: Date.parse("2026-12-01T10:00:00Z"),
+	    open: 2, opened: 3, queries: 300, answered: 299, retried: 1,
+	    closed: { idle: 1, drained: 0, origin: 0, bad: 0, unanswered: 0,
+	    write: 0 } };
 	const s = setup({ config: pooled, env: { POOLS } });
 	const r = await s.post(msg({ id: 0x0707,
 	    additional: [opt([[O_COOKIE, Array(8).fill(1)]])] }));
@@ -453,8 +462,16 @@ test("with a pool, queries go through the address's pool object", async () => {
 	assert.equal((await body(rr2))[3] & 0x0f, 2);
 	assert.equal(s.net.sent.length, 0);
 
+	/* The front page shows each object's counts. */
+	let page = await (await s.get("/llms.txt")).text();
+	assert.match(page, /Queries are pipelined on up to 3 TCP sessions to /);
+	assert.match(page, /192\.0\.2\.53:53:0: 2 open now; since 2026-12-01T10:00:00\.000Z \(\d+ minutes\), 3 opened, 300 queries sent \(1 of them retries\), 299 answered, about 100 a connection\. Closed: 1 idle, 0 drained/);
+	assert.match(page, /192\.0\.2\.53:53:1: no queries yet, or not reachable/);
+
 	/* An unreachable pool object: a connection of our own instead. */
 	reachable = false;
+	page = await (await s.get("/llms.txt")).text();
+	assert.match(page, /192\.0\.2\.53:53:0: no queries yet, or not reachable/);
 	const before = calls.length;
 	const r3 = await s.post(msg({}));
 	assert.equal(r3.status, 200);
@@ -468,7 +485,50 @@ test("without a pool in the configuration, the pool objects go unused",
 	const s = setup({ env: { POOLS: { idFromName: (n: string) => n,
 	    get: () => ({ query: async () => {
 		throw new Error("not to be called");
+	    }, stats: async () => {
+		throw new Error("not to be called");
 	    } }) } } });
 	assert.equal((await s.post(msg({}))).status, 200);
 	assert.equal(s.net.sent.length, 1);
+	assert.match(await (await s.get("/llms.txt")).text(),
+	    /A new TCP connection for every query\./);
+});
+
+test("experiments: one method only, and no HTTP caching", async () => {
+	const conf = (ex: string[]) => JSON.stringify({ lookaside: { [HOST]: {
+	    origin: "ns1.example.org", addresses: ["192.0.2.53"],
+	    experiments: ex } }, contact: "hostmaster@example.org" });
+	const q = msg({});
+	const get = `/dns-query?dns=${b64url(q)}`;
+
+	let s = setup({ config: conf(["post-only"]) });
+	let r = await s.get(get);
+	assert.equal(r.status, 405);
+	assert.equal(r.headers.get("allow"), "POST");
+	assert.equal((await s.post(q)).status, 200);
+	assert.equal(s.net.sent.length, 1);
+	assert.match(await (await s.get("/llms.txt")).text(),
+	    /Switched on for this lookaside: post-only\./);
+
+	s = setup({ config: conf(["get-only"]) });
+	r = await s.post(q);
+	assert.equal(r.status, 405);
+	assert.equal(r.headers.get("allow"), "GET");
+	assert.equal((await s.get(get)).status, 200);
+	/* Other methods get the usual answer. */
+	r = await s.get("/dns-query", { method: "PUT" });
+	assert.equal(r.status, 405);
+	assert.equal(r.headers.get("allow"), "GET, POST");
+
+	const ttl = (q: Uint8Array) => reply(q, { answer: [rr({ owner: [0xc0, 12],
+	    type: 1, ttl: 120, rdata: [192, 0, 2, 1] })] });
+	s = setup({ config: conf(["no-store"]), origin: ttl });
+	r = await s.post(q);
+	assert.equal(r.status, 200);
+	assert.equal(r.headers.get("cache-control"), "no-store");
+	s = setup({ config: conf([]), origin: ttl });
+	assert.equal((await s.post(q)).headers.get("cache-control"),
+	    "max-age=120");
+	assert.doesNotMatch(await (await s.get("/llms.txt")).text(),
+	    /Experiments/);
 });

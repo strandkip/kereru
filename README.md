@@ -60,7 +60,17 @@ long-lived sessions per origin address, held by Durable Objects, which
 open sessions as load grows and close them when idle, down to none.
 The origin's own edns-tcp-keepalive timeout, which kereru asks for,
 decides how long an idle session stays open. If a pool object cannot
-be reached, the query gets a connection of its own.
+be reached, the query gets a connection of its own. The front page
+then shows each pool object's counts: sessions open, opened, queries
+sent, and why sessions closed.
+
+## Experiments
+
+Each lookaside can switch on DoH experiments, all off by default:
+`post-only` and `get-only`, to see which method resolvers use, and
+`no-store`, which replaces the TTL-derived `Cache-Control: max-age`
+with `no-store`, since a resolver talking to an authority has no use
+for an HTTP cache in between. The front page lists those in force.
 
 ## Privacy and retention
 
@@ -68,7 +78,8 @@ Nothing is kept. No queries, answers or addresses are logged or
 stored: Workers Logs are off and nothing is written anywhere. A rate
 limiter counts queries per client address for a minute, and counters
 in memory total the service's queries per hour and each origin's
-connections per second. Cloudflare keeps its own aggregate request
+connections per second, and pool objects count their connections and
+the queries on them. Cloudflare keeps its own aggregate request
 counts for the service, which kereru cannot switch off.
 
 ## Problems and suggestions

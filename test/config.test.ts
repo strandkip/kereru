@@ -46,6 +46,23 @@ test("a good configuration parses, with defaults filled in", () => {
 	assert.equal(la.requireValidation, false);
 	assert.equal(la.connectionsPerSecond, 100);
 	assert.equal(la.pool, undefined);
+	assert.deepEqual(la.experiments, []);
+});
+
+test("experiments: known ones only, once each, not both methods", () => {
+	const j = JSON.parse(JSON.stringify(good));
+	const with_ = (ex: unknown) => {
+		j.lookaside["Doh.Example.net"].experiments = ex;
+		return () => parseConfig(JSON.stringify(j));
+	};
+	assert.deepEqual(with_(["no-store", "post-only"])().lookaside
+	    .get("doh.example.net")?.experiments, ["no-store", "post-only"]);
+	const bad = (ex: unknown, why: RegExp) => assert.throws(with_(ex),
+	    (e: unknown) => e instanceof ConfigError && why.test(e.message));
+	bad("no-store", /experiments must be a list/);
+	bad(["0-rtt"], /unknown experiment "0-rtt"; known: post-only, get-only, no-store/);
+	bad(["no-store", "no-store"], /listed twice/);
+	bad(["post-only", "get-only"], /refuse every query/);
 });
 
 test("a pool is off unless asked for, with defaults for what is not " +

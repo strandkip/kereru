@@ -26,6 +26,7 @@
 
 import type { Lookaside } from "./config.ts";
 import type { Verdict } from "./consent.ts";
+import type { PoolStats } from "./pool.ts";
 import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
@@ -37,6 +38,29 @@ export interface About {
 	consent?: Verdict;
 	contact: string;
 	broken: boolean;	/* the configuration did not parse */
+	pools?: PoolSummary[];	/* with a pool: each object's counts */
+}
+
+/* One pool object: ADDRESS:PORT:SHARD, and its counts if it has any. */
+export interface PoolSummary {
+	name: string;
+	stats: PoolStats | null;
+}
+
+function poolLine(p: PoolSummary, now: number): string {
+	const s = p.stats;
+	if (s === null)
+		return `${p.name}: no queries yet, or not reachable`;
+	const c = s.closed;
+	const per = s.opened === 0 ? 0 : Math.round(s.queries / s.opened);
+	return `${p.name}: ${s.open} open now; since ` +
+	    `${new Date(s.since).toISOString()} ` +
+	    `(${Math.round((now - s.since) / 60_000)} minutes), ${s.opened} ` +
+	    `opened, ${s.queries} queries sent (${s.retried} of them ` +
+	    `retries), ${s.answered} answered, about ${per} a connection. ` +
+	    `Closed: ${c.idle} idle, ${c.drained} drained, ${c.origin} by ` +
+	    `the origin, ${c.bad} for a bad answer, ${c.unanswered} ` +
+	    `unanswered, ${c.write} on a failed write.`;
 }
 
 /* As korimako: HTML only if the client prefers it to plain text. */
@@ -107,6 +131,25 @@ function sections(a: About): [string, string[]][] {
 			svcbRecord(a) ?? "",
 			`That record is ${status(a)}.`,
 		]]);
+		const la = a.lookaside;
+		out.push(["Connections to the origin", la.pool === undefined ? [
+			"A new TCP connection for every query.",
+		] : [
+			`Queries are pipelined on up to ${la.pool.sessions} TCP ` +
+			`sessions to each origin address, in each of ` +
+			`${la.pool.shards} pool objects per address, with up to ` +
+			`${la.pool.perSession} queries in flight on each. Sessions ` +
+			"open as load grows and close when idle. Counts, which say " +
+			"nothing about any one query:",
+			...(a.pools ?? []).map((p) => poolLine(p, Date.now())),
+		]]);
+		if (la.experiments.length > 0)
+			out.push(["Experiments", [
+				"Switched on for this lookaside: " +
+				la.experiments.join(", ") + ". post-only and get-only " +
+				"answer the other method with 405; no-store gives " +
+				"answers Cache-Control: no-store instead of a max-age.",
+			]]);
 	} else {
 		out.push(["This host", [
 			`${a.host} is not a lookaside name, so DoH queries sent ` +
@@ -116,7 +159,8 @@ function sections(a: About): [string, string[]][] {
 	out.push(["What it keeps", [
 		"Nothing: no queries, answers or addresses are logged or " +
 		"stored. A rate limiter counts queries per client address for a " +
-		"minute, and a counter totals queries per hour. Cloudflare keeps " +
+		"minute, a counter totals queries per hour, and pool objects " +
+		"count their connections and queries. Cloudflare keeps " +
 		"its own aggregate request counts for the service, which kereru " +
 		"cannot switch off.",
 	]]);
