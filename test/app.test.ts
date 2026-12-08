@@ -277,6 +277,7 @@ test("requireAuthenticData wants the AD bit on every lookup", async () => {
 	const yes = setup({ config: JSON.stringify(cfg),
 	    resolver: (q) => consent(q, { ad: true }) });
 	assert.equal((await body(await yes.post(msg({}))))[3] & 0x0f, 0);
+	assert.match(await (await yes.get("/llms.txt")).text(), /through the validating resolver\. In use: 192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\.\n\nA, AAAA and SVCB records must be authenticated by DNSSEC \(the response obtained must have the AD bit set\)\.\n/);
 	/* Consent authentic, but the addresses not: SERVFAIL, and why. */
 	const half = setup({ config: JSON.stringify(cfg),
 	    resolver: (q) => consent(q, { ad: layout(q).qtype === 64 }) });
@@ -294,6 +295,8 @@ test("requireAuthenticData wants the AD bit on every lookup", async () => {
 	/* Without the setting, AD does not matter. */
 	const plain = setup();
 	assert.equal((await body(await plain.post(msg({}))))[3] & 0x0f, 0);
+	assert.doesNotMatch(await (await plain.get("/llms.txt")).text(),
+	    /must be authenticated/);
 });
 
 test("the origin's addresses come from its A and AAAA records", async () => {

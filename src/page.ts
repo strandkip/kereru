@@ -205,9 +205,8 @@ function originSection(o: OriginAbout): Section {
 		svcbRecord(la),
 		`That record is ${status(o.consent)}.`,
 		`The origin's addresses come from its A and AAAA records, ` +
-		    "looked up with that record through the validating resolver" +
-		    (la.requireAuthenticData ? ", and like it they must be " +
-		    "authenticated by DNSSEC. " : ". ") + (o.consent === undefined ?
+		    "looked up with that record through the validating " +
+		    "resolver. " + (o.consent === undefined ?
 		    "They have not been looked up yet." : !o.consent.ok ||
 		    o.consent.addresses === undefined ?
 		    "Without consent, none are used." :
@@ -215,6 +214,9 @@ function originSection(o: OriginAbout): Section {
 		    `${o.consent.noAddresses}. Queries get SERVFAIL, with ` +
 		    "Extended DNS Error 22 (No Reachable Authority) saying why." :
 		    `In use: ${o.consent.addresses.join(", ")}.`),
+		...(la.requireAuthenticData ? ["A, AAAA and SVCB records must " +
+		    "be authenticated by DNSSEC (the response obtained must have " +
+		    "the AD bit set)."] : []),
 		la.pool === undefined ?
 		    "A new TCP connection for every query." :
 		    `Queries are pipelined on up to ` +
