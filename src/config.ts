@@ -53,17 +53,23 @@ export interface Lookaside {
 	origin: string;		/* canonical, with its final dot */
 	key: string;		/* the origin as the path has it: lowercase,
 				   no final dot */
+	/*
+	 * The origin's addresses, port 53, from its A and AAAA records
+	 * (consent.ts): empty as parsed, filled in by withAddresses.
+	 */
 	addresses: Address[];
 	dohpath: string;	/* /KEY/dns-query{?dns} */
-	requireValidation: boolean;
+	/*
+	 * Insist that the resolver's answers for the consent record and
+	 * the addresses are authentic (AD set), not merely not bogus.
+	 */
+	requireAuthenticData: boolean;
 	/* New TCP connections a second to the origin, service-wide. */
 	connectionsPerSecond: number;
 	/* Option B: pipelined sessions in pool objects; absent for A. */
 	pool?: PoolConfig;
 	/* The host's DoH experiments (design, "DoH experiments"). */
 	experiments: Experiment[];
-	/* Leave the origin's addresses off the pages, for a hidden origin. */
-	hideAddresses: boolean;
 	/*
 	 * Where to create the origin's Durable Objects (its pool objects
 	 * and connection limiter), near the origin; absent for wherever
@@ -113,7 +119,16 @@ export interface Config {
 	resolver: string;
 	lookaside: Map<string, Host>;
 	contact: string;
+	/* Keys still accepted but no longer used, for the page. */
+	notices: string[];
 }
+
+/*
+ * Keys from before addresses came from DNS (8 December 2026), accepted
+ * and ignored so that a configuration can be changed after the deploy
+ * that stops using them. Remove once the live configuration has none.
+ */
+const RETIRED = ["addresses", "hideAddresses", "requireValidation"];
 
 export const DEFAULT_RESOLVER = "https://cloudflare-dns.com/dns-query";
 /*
@@ -179,30 +194,47 @@ export function onCloudflare(a: Uint8Array): boolean {
 }
 
 /*
- * "192.0.2.1", "192.0.2.1:5353", "2001:db8::1" or "[2001:db8::1]:5353".
- * The port is 53, or 1024 and up, so that a lookaside cannot be aimed
- * at other services.
+ * Special-purpose ranges no origin found in DNS may be in (RFC 6890
+ * and its registries): this host, private, shared, loopback, link
+ * local, multicast and reserved; IPv4-mapped, unique local, link local
+ * and multicast IPv6. A configured address is the operator's choice,
+ * and is not held to this.
  */
-export function parseAddress(s: string): Address {
-	let host = s, port = 53;
-	const v6 = /^\[([^\]]+)\](?::([0-9]+))?$/.exec(s);
-	const v4 = /^([0-9.]+):([0-9]+)$/.exec(s);
-	if (v6 !== null) {
-		host = v6[1];
-		port = v6[2] === undefined ? 53 : Number(v6[2]);
-	} else if (v4 !== null) {
-		host = v4[1];
-		port = Number(v4[2]);
+const SPECIAL = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
+    "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+    "224.0.0.0/4", "240.0.0.0/4", "::/127", "::ffff:0:0/96",
+    "fc00::/7", "fe80::/10", "ff00::/8"];
+
+/* Why an address from DNS cannot be used, or undefined if it can. */
+export function unusable(a: Uint8Array): string | undefined {
+	if (onCloudflare(a))
+		return "one of Cloudflare's own";
+	if (SPECIAL.some((p) => inPrefix(a, p)))
+		return "special-purpose";
+	return undefined;
+}
+
+/* An address's text form, as parseAddress gives it: RFC 5952 for IPv6. */
+export function addressText(a: Uint8Array): string {
+	if (a.length === 4)
+		return a.join(".");
+	const w = Array.from({ length: 8 }, (_, i) => (a[2 * i] << 8) |
+	    a[2 * i + 1]);
+	/* The longest run of two or more zero words, the first if tied. */
+	let best = -1, len = 0;
+	for (let i = 0; i < 8; ) {
+		let j = i;
+		while (j < 8 && w[j] === 0)
+			j++;
+		if (j - i > len && j - i >= 2) {
+			best = i;
+			len = j - i;
+		}
+		i = j === i ? i + 1 : j;
 	}
-	const bytes = addressBytes(host);
-	if (bytes === undefined)
-		throw new ConfigError(`${s}: not an IPv4 or IPv6 address`);
-	if (!(port === 53 || (port >= 1024 && port <= 65535)))
-		throw new ConfigError(`${s}: port must be 53, or 1024 to 65535`);
-	if (onCloudflare(bytes))
-		throw new ConfigError(`${s}: a Worker cannot reach Cloudflare's ` +
-		    "own addresses");
-	return { address: host.toLowerCase(), port };
+	const hex = (xs: number[]) => xs.map((x) => x.toString(16)).join(":");
+	return best < 0 ? hex(w) :
+	    `${hex(w.slice(0, best))}::${hex(w.slice(best + len))}`;
 }
 
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -253,6 +285,7 @@ export function parseConfig(v: unknown): Config {
 		    "least one host");
 	const lookaside = new Map<string, Host>();
 	const all: Lookaside[] = [];
+	const notices: string[] = [];
 	for (const [h, v] of Object.entries(j.lookaside)) {
 		const host = h.toLowerCase().replace(/\.$/, "");
 		if (!HOST.test(host))
@@ -279,7 +312,8 @@ export function parseConfig(v: unknown): Config {
 				throw new ConfigError(`${where}: not a host name`);
 			if (origins.has(key))
 				throw new ConfigError(`${where}: listed twice`);
-			const la = parseOrigin(ov, host, key, experiments, where);
+			const la = parseOrigin(ov, host, key, experiments, where,
+			    notices);
 			for (const other of all)
 				if (other.origin === la.origin &&
 				    other.connectionsPerSecond !==
@@ -297,41 +331,38 @@ export function parseConfig(v: unknown): Config {
 		}
 		lookaside.set(host, { host, experiments, origins });
 	}
-	return { resolver, lookaside, contact: j.contact };
+	return { resolver, lookaside, contact: j.contact, notices };
 }
 
 function parseOrigin(v: unknown, host: string, key: string,
-    experiments: Experiment[], where: string): Lookaside {
+    experiments: Experiment[], where: string, notices: string[]):
+    Lookaside {
 	if (!isObject(v))
 		throw new ConfigError(`${where}: must be an object`);
-	onlyKeys(v, ["addresses", "requireValidation", "connectionsPerSecond",
-	    "pool", "hideAddresses", "locationHint"], where);
+	onlyKeys(v, ["requireAuthenticData", "connectionsPerSecond", "pool",
+	    "locationHint", ...RETIRED], where);
 	const hint = v.locationHint;
 	if (hint !== undefined &&
 	    !(LOCATION_HINTS as readonly unknown[]).includes(hint))
 		throw new ConfigError(`${where}: locationHint must be one of ` +
 		    LOCATION_HINTS.join(", "));
-	if (!Array.isArray(v.addresses) || v.addresses.length === 0 ||
-	    !v.addresses.every((x) => typeof x === "string"))
-		throw new ConfigError(`${where}: addresses must be a list of ` +
-		    "addresses");
-	const addresses = (v.addresses as string[]).map((a) => {
-		try {
-			return parseAddress(a);
-		} catch (e) {
-			throw new ConfigError(`${where}: ${(e as Error).message}`);
-		}
-	});
-	return { host, origin: canonicalName(key), key, addresses,
+	const old = RETIRED.filter((k) => k in v);
+	if (old.length > 0)
+		notices.push(`${where}: ${old.join(", ")} ` +
+		    `${old.length === 1 ? "is" : "are"} no longer used and can ` +
+		    "be removed: addresses come from the origin's A and AAAA " +
+		    "records, and requireAuthenticData replaces " +
+		    "requireValidation");
+	return { host, origin: canonicalName(key), key, addresses: [],
 	    dohpath: dohPath(key) + "{?dns}",
-	    requireValidation: bool(v.requireValidation,
-	    `${where}: requireValidation`),
+	    /* requireValidation meant the same, for the consent record. */
+	    requireAuthenticData: bool(v.requireAuthenticData ??
+	    v.requireValidation, `${where}: requireAuthenticData`),
 	    connectionsPerSecond: whole(v.connectionsPerSecond,
 	    DEFAULT_CONNECTIONS_PER_SECOND, 1, 100000,
 	    `${where}: connectionsPerSecond`),
 	    pool: v.pool === undefined ? undefined : parsePool(v.pool, where),
 	    experiments,
-	    hideAddresses: bool(v.hideAddresses, `${where}: hideAddresses`),
 	    ...(hint === undefined ? {} : { locationHint: hint as LocationHint })
 	    };
 }

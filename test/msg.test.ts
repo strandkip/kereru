@@ -25,7 +25,7 @@ import {
 	MessageError, O_COOKIE, O_EDE, O_KEEPALIVE, O_PADDING, RCODE_REFUSED,
 	addKeepalive, keepaliveMs,
 	T_AXFR, layout, localAnswer, minTtl, options, pad, questionBytes,
-	readName, skipName, stripHopByHop, svcbAnswers,
+	readName, skipName, stripHopByHop, svcbAnswers, addressAnswers,
 } from "../src/msg.ts";
 import { alpn, dohpath, hex, msg, name, opt, reply, rr, svcb } from
     "./helpers.ts";
@@ -193,4 +193,47 @@ test("edns-tcp-keepalive: asked for once, read in units of 100 ms", () => {
 	    [0, 1, 2]]])] })), undefined);
 	assert.equal(keepaliveMs(reply(q)), undefined);
 	assert.equal(keepaliveMs(Uint8Array.of(1, 2, 3)), undefined);
+});
+
+test("addresses from an answer, through CNAMEs, with the lowest TTL",
+    () => {
+	const q = msg({ qname: "NS1.Example.org", qtype: 1 });
+	/* ns1 CNAME host.example.org, host CNAME h2.example.org, h2 A. */
+	const r = reply(q, { answer: [
+	    rr({ owner: [0xc0, 12], type: 5, ttl: 300,
+	    rdata: name("Host.example.org") }),
+	    rr({ owner: name("host.example.org"), type: 5, ttl: 50,
+	    rdata: name("h2.example.org") }),
+	    rr({ owner: name("h2.example.org"), type: 1, ttl: 900,
+	    rdata: [192, 0, 2, 7] }),
+	    rr({ owner: name("h2.example.org"), type: 1, ttl: 20,
+	    rdata: [192, 0, 2, 8] }),
+	    /* Not on the chain: ignored. */
+	    rr({ owner: name("other.example.org"), type: 1, rdata: [192, 0, 2,
+	    9] }),
+	    rr({ owner: name("h2.example.org"), type: 1, class: 3,
+	    rdata: [192, 0, 2, 10] })] });
+	assert.deepEqual(addressAnswers(r, "ns1.example.org.", 1).map((a) =>
+	    [Array.from(a.address).join("."), a.ttl]),
+	    [["192.0.2.7", 50], ["192.0.2.8", 20]]);
+	/* No records of the type: none, not an error. */
+	assert.deepEqual(addressAnswers(r, "ns1.example.org.", 28), []);
+	assert.deepEqual(addressAnswers(reply(q), "ns1.example.org.", 1), []);
+	/* A record of the wrong length, and a loop, throw. */
+	assert.throws(() => addressAnswers(reply(q, { answer: [rr({
+	    owner: [0xc0, 12], type: 1, rdata: [192, 0, 2] })] }),
+	    "ns1.example.org.", 1), MessageError);
+	assert.throws(() => addressAnswers(reply(q, { answer: [rr({
+	    owner: [0xc0, 12], type: 5, rdata: [0xc0, 12] })] }),
+	    "ns1.example.org.", 1), /CNAME chain too long/);
+	/* Eight links are followed; a ninth is too many. */
+	const chain = (n: number) => reply(q, { answer: [
+	    ...Array.from({ length: n }, (_, i) => rr({ owner: i === 0 ?
+	    [0xc0, 12] : name(`c${i}.example.org`), type: 5,
+	    rdata: name(`c${i + 1}.example.org`) })),
+	    rr({ owner: name(`c${n}.example.org`), type: 1,
+	    rdata: [192, 0, 2, 1] })] });
+	assert.equal(addressAnswers(chain(8), "ns1.example.org.", 1).length, 1);
+	assert.throws(() => addressAnswers(chain(9), "ns1.example.org.", 1),
+	    /CNAME chain too long/);
 });

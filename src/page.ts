@@ -43,6 +43,7 @@ export interface About {
 	broken: boolean;	/* the configuration did not parse */
 	why?: string;		/* and why, addresses masked */
 	resolver?: string;	/* where consent is looked up */
+	notices?: string[];	/* retired keys in the configuration */
 }
 
 /* What the page says about one origin. */
@@ -65,10 +66,7 @@ export function configJson(a: About): string | undefined {
 	const origins: Record<string, unknown> = {};
 	for (const la of h.origins.values()) {
 		const o: Record<string, unknown> = {
-			addresses: la.hideAddresses ? "(not shown)" :
-			    la.addresses.map((x) => x.address.includes(":") ?
-			    `[${x.address}]:${x.port}` : `${x.address}:${x.port}`),
-			requireValidation: la.requireValidation,
+			requireAuthenticData: la.requireAuthenticData,
 			connectionsPerSecond: la.connectionsPerSecond,
 		};
 		if (la.pool !== undefined)
@@ -171,14 +169,7 @@ function consentWord(v: Verdict | undefined): string {
 	return v === undefined ? "unknown" : v.ok ? "yes" : "no";
 }
 
-/* NAME (ADDRESS, ...), the port only where it is not 53. */
-function originServer(la: Lookaside): string {
-	const addrs = la.hideAddresses ? "addresses not shown" :
-	    la.addresses.map((x) => x.port === 53 ? x.address :
-	    x.address.includes(":") ? `[${x.address}]:${x.port}` :
-	    `${x.address}:${x.port}`).join(", ");
-	return `${la.key} (${addrs})`;
-}
+
 
 /* What anyone who does not scroll should see: the service, live. */
 function serverStatus(a: About): Section {
@@ -190,7 +181,7 @@ function serverStatus(a: About): Section {
 	    rows: (a.origins ?? []).map((o) => ({ link: anchor(o.lookaside),
 	    linkText: o.lookaside.key,
 	    cells: [`https://${a.host}${o.lookaside.dohpath}`,
-	    consentWord(o.consent), originServer(o.lookaside)] })) }, paras: [
+	    consentWord(o.consent), o.lookaside.key] })) }, paras: [
 		`${a.host} receives queries over DoH and proxies them to the ` +
 		"nameservers above over TCP. Origin Consent is whether an SVCB " +
 		`record naming ${a.host} was found at the last check: unknown ` +
@@ -213,6 +204,17 @@ function originSection(o: OriginAbout): Section {
 		"The record that gives consent:",
 		svcbRecord(la),
 		`That record is ${status(o.consent)}.`,
+		`The origin's addresses come from its A and AAAA records, ` +
+		    "looked up with that record through the validating resolver" +
+		    (la.requireAuthenticData ? ", and like it they must be " +
+		    "authenticated by DNSSEC. " : ". ") + (o.consent === undefined ?
+		    "They have not been looked up yet." : !o.consent.ok ||
+		    o.consent.addresses === undefined ?
+		    "Without consent, none are used." :
+		    o.consent.noAddresses !== undefined ? "None can be used: " +
+		    `${o.consent.noAddresses}. Queries get SERVFAIL, with ` +
+		    "Extended DNS Error 22 (No Reachable Authority) saying why." :
+		    `In use: ${o.consent.addresses.join(", ")}.`),
 		la.pool === undefined ?
 		    "A new TCP connection for every query." :
 		    `Queries are pipelined on up to ` +
@@ -268,6 +270,8 @@ function sections(a: About): Section[] {
 	    paras: [
 		"As this server read it, with defaults filled in:",
 		configJson(a) ?? "",
+		...(a.notices ?? []).filter((n) => n.startsWith(`${a.host}: `))
+		    .map((n) => `Note: ${n.slice(a.host.length + 2)}.`),
 	    ] },
 	    ...(a.origins ?? []).map(originSection)];
 	if (h.experiments.length > 0)

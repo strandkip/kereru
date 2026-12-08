@@ -41,7 +41,10 @@ export const HEADER = 12;
 export const MAX_MESSAGE = 65535;
 
 /* RR types, classes and EDNS option codes used here. */
+export const T_A = 1;
+export const T_CNAME = 5;
 export const T_SOA = 6;
+export const T_AAAA = 28;
 export const T_OPT = 41;
 export const T_SVCB = 64;
 export const T_IXFR = 251;
@@ -60,6 +63,7 @@ export const RCODE_REFUSED = 5;
 
 /* Extended DNS Error codes, RFC 8914 section 4. */
 export const EDE_PROHIBITED = 18;
+export const EDE_NO_REACHABLE_AUTHORITY = 22;
 export const EDE_NETWORK_ERROR = 23;
 
 /* RFC 8467 section 4.1: pad responses to a multiple of 468 octets. */
@@ -554,6 +558,37 @@ export function svcbAnswers(b: Uint8Array): Svcb[] {
 		out.push(svcb);
 	}
 	return out;
+}
+
+/*
+ * The addresses (A or AAAA, by type) at owner in the answer section,
+ * following a CNAME chain from it, as a resolver gives it, for up to
+ * MAX_CNAMES links; with each record's TTL, and the CNAMEs' TTLs
+ * folded in. A record whose RDATA is the wrong length throws.
+ */
+const MAX_CNAMES = 8;
+
+export function addressAnswers(b: Uint8Array, owner: string, type: number):
+    { address: Uint8Array; ttl: number }[] {
+	const l = layout(b);
+	const an = l.rrs.filter((rr) => rr.section === 1 && rr.class === C_IN);
+	let name = canonicalName(owner), ttl = Infinity;
+	for (let hop = 0; hop <= MAX_CNAMES; hop++) {
+		const at = an.filter((rr) => readName(b, rr.start) === name);
+		const cname = at.find((rr) => rr.type === T_CNAME);
+		if (cname === undefined) {
+			const want = type === T_A ? 4 : 16;
+			return at.filter((rr) => rr.type === type).map((rr) => {
+				if (rr.rdlength !== want)
+					throw new MessageError("bad address length");
+				return { address: b.slice(rr.rdata, rr.rdata + want),
+				    ttl: Math.min(ttl, rr.ttl) };
+			});
+		}
+		ttl = Math.min(ttl, cname.ttl);
+		name = readName(b, cname.rdata);
+	}
+	throw new MessageError("CNAME chain too long");
 }
 
 /*

@@ -21,16 +21,15 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, parseAddress, parseConfig } from "../src/config.ts";
+import { ConfigError, addressBytes, addressText, parseConfig, unusable }
+    from "../src/config.ts";
 import { Tokens, Window, batchFor } from "../src/lease.ts";
 
 const good = {
 	lookaside: {
 		"Doh.Example.net": {
 			origins: {
-				"NS1.example.org.": {
-					addresses: ["192.0.2.53", "[2001:db8::53]:5353"],
-				},
+				"NS1.example.org.": {},
 			},
 		},
 	},
@@ -51,14 +50,14 @@ test("a good configuration parses, with defaults filled in", () => {
 	assert.equal(la.host, "doh.example.net");
 	assert.equal(la.key, "ns1.example.org");
 	assert.equal(la.origin, "ns1.example.org.");
-	assert.deepEqual(la.addresses, [{ address: "192.0.2.53", port: 53 },
-	    { address: "2001:db8::53", port: 5353 }]);
+	/* From DNS, once looked up (consent.ts). */
+	assert.deepEqual(la.addresses, []);
 	assert.equal(la.dohpath, "/ns1.example.org/dns-query{?dns}");
-	assert.equal(la.requireValidation, false);
+	assert.equal(la.requireAuthenticData, false);
 	assert.equal(la.connectionsPerSecond, 100);
 	assert.equal(la.pool, undefined);
 	assert.deepEqual(la.experiments, []);
-	assert.equal(la.hideAddresses, false);
+	assert.deepEqual(c.notices, []);
 	assert.equal(la.locationHint, undefined);
 	O(good).locationHint = "weur";
 	assert.equal(parsedOrigin(good)?.locationHint, "weur");
@@ -160,21 +159,16 @@ test("bad configurations are refused, with a reason", () => {
 	bad((j) => { j.lookaside = {}; }, /at least one/);
 	bad((j) => { j.lookaside = { "not a host": j.lookaside["Doh.Example.net"] };
 	    }, /not a host name/);
-	bad((j) => { O(j).addresses = []; }, /addresses/);
-	bad((j) => { O(j).addresses = ["ns1"]; }, /not an IPv4/);
-	bad((j) => { O(j).addresses = ["192.0.2.1:22"]; }, /port/);
-	bad((j) => { O(j).addresses = ["104.16.1.1"]; }, /Cloudflare/);
-	bad((j) => { O(j).addresses = ["2606:4700::1111"]; }, /Cloudflare/);
 	bad((j) => { O(j).locationHint = "ams"; },
 	    /locationHint must be one of wnam, enam, sam, weur/);
 	bad((j) => {
 		j.lookaside["doh2.example.net"] = { origins: { "ns1.example.org":
 		    { ...O(j), locationHint: "weur" } } };
 	}, /one origin, one place/);
-	bad((j) => { O(j).hideAddresses = "yes"; },
-	    /hideAddresses must be true or false/);
+	bad((j) => { O(j).requireAuthenticData = 1; },
+	    /NS1\.example\.org\.: requireAuthenticData must be true or false/);
 	bad((j) => { O(j).requireValidation = 1; },
-	    /NS1\.example\.org\.: requireValidation/);
+	    /requireAuthenticData must be true or false/);
 	bad((j) => { O(j).connectionsPerSecond = 0; }, /connectionsPerSecond/);
 	bad((j) => { O(j).connectionsPerSecond = 100001; },
 	    /connectionsPerSecond/);
@@ -188,16 +182,52 @@ test("bad configurations are refused, with a reason", () => {
 	    j.lookaside["Doh.Example.net"]; }, /listed twice/);
 });
 
-test("addresses: forms, ports and the ones that are not addresses", () => {
-	assert.deepEqual(parseAddress("192.0.2.1:1024"),
-	    { address: "192.0.2.1", port: 1024 });
-	assert.deepEqual(parseAddress("2001:DB8::1"),
-	    { address: "2001:db8::1", port: 53 });
-	assert.deepEqual(parseAddress("[::1]"), { address: "::1", port: 53 });
-	for (const a of ["256.0.0.1", "1.2.3", "01.2.3.4", "1::2::3",
-	    "1:2:3:4:5:6:7:8:9", "[192.0.2.1]x", "192.0.2.1:0", "192.0.2.1:65536",
-	    "[2001:db8::1]:80", "g::1"])
-		assert.throws(() => parseAddress(a), ConfigError, a);
+test("keys from before addresses came from DNS are accepted, with a " +
+    "note", () => {
+	const j = JSON.parse(JSON.stringify(good));
+	Object.assign(O(j), { addresses: ["192.0.2.53"], hideAddresses: true });
+	let c = parseConfig(j);
+	assert.deepEqual(c.notices, ["Doh.Example.net: NS1.example.org.: " +
+	    "addresses, hideAddresses are no longer used and can be removed: " +
+	    "addresses come from the origin's A and AAAA records, and " +
+	    "requireAuthenticData replaces requireValidation"]);
+	assert.deepEqual(c.lookaside.get("doh.example.net")?.origins
+	    .get("ns1.example.org")?.addresses, []);
+	/* requireValidation meant what requireAuthenticData means. */
+	j.lookaside["Doh.Example.net"].origins["NS1.example.org."] =
+	    { requireValidation: true };
+	c = parseConfig(j);
+	assert.match(c.notices[0], /: requireValidation is no longer used/);
+	assert.equal(c.lookaside.get("doh.example.net")?.origins
+	    .get("ns1.example.org")?.requireAuthenticData, true);
+	O(j).requireAuthenticData = false;
+	assert.equal(parsedOrigin(j)?.requireAuthenticData, false);
+});
+
+test("addresses from DNS: their text, and which cannot be used", () => {
+	const t = (a: string) => addressText(addressBytes(a)!);
+	assert.equal(t("192.0.2.1"), "192.0.2.1");
+	assert.equal(t("2001:DB8:0:0:0:0:0:1"), "2001:db8::1");
+	assert.equal(t("2001:db8:0:1:0:0:0:1"), "2001:db8:0:1::1");
+	assert.equal(t("2001:db8:0:0:1:0:0:1"), "2001:db8::1:0:0:1");
+	assert.equal(t("2001:db8:1:1:1:1:0:1"), "2001:db8:1:1:1:1:0:1");
+	assert.equal(t("::"), "::");
+	assert.equal(t("::1"), "::1");
+	assert.equal(t("fe80::"), "fe80::");
+	assert.equal(t("2a03:6000:76f2:602::77"), "2a03:6000:76f2:602::77");
+	const u = (a: string) => unusable(addressBytes(a)!);
+	for (const a of ["192.0.2.53", "185.52.176.77", "2001:db8::53",
+	    "2a03:6000:76f2:602::77"])
+		assert.equal(u(a), undefined, a);
+	for (const a of ["104.16.1.1", "2606:4700::1111"])
+		assert.equal(u(a), "one of Cloudflare's own", a);
+	for (const a of ["0.1.2.3", "10.1.2.3", "100.64.0.1", "127.0.0.1",
+	    "169.254.1.1", "172.16.0.1", "172.31.255.255", "192.168.1.1",
+	    "224.0.0.1", "255.255.255.255", "::", "::1", "::ffff:c000:201",
+	    "fc00::1", "fd12::1", "fe80::1", "ff02::1"])
+		assert.equal(u(a), "special-purpose", a);
+	assert.equal(u("172.32.0.1"), undefined);
+	assert.equal(u("::2"), undefined);
 });
 
 test("a window never grants more than the limit in a second", () => {

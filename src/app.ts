@@ -27,9 +27,10 @@
 import { type Config, ConfigError, DOH_SUFFIX, type LocationHint,
     type Lookaside, limiterName, parseConfig, poolName } from
     "./config.ts";
-import { ConsentCache, type Shared, type Stored } from "./consent.ts";
+import { ConsentCache, type Shared, type Stored, withAddresses } from
+    "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
-import { EDE_NETWORK_ERROR, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
+import { EDE_NETWORK_ERROR, EDE_NO_REACHABLE_AUTHORITY, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
     RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
     localAnswer, minTtl, pad, setId, stripHopByHop } from "./msg.ts";
 import { type Lease, Tokens } from "./lease.ts";
@@ -242,8 +243,9 @@ async function admitted(env: Env, st: State, now: number):
 	}
 }
 
-async function answer(env: Env, st: State, t: Transport, la: Lookaside,
+async function answer(env: Env, st: State, t: Transport, named: Lookaside,
     query: Uint8Array, early: boolean): Promise<Response> {
+	let la = named;
 	const cfg = st.config;
 	if (cfg === undefined)
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
@@ -269,6 +271,12 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 		    code: EDE_PROHIBITED,
 		    text: "zone transfers are not offered by this lookaside" } }),
 		    null);
+	/* An origin with consent but no addresses cannot be reached. */
+	la = withAddresses(la, v);
+	if (la.addresses.length === 0)
+		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
+		    code: EDE_NO_REACHABLE_AUTHORITY, text: v.noAddresses ??
+		    `no addresses for ${la.origin}` } }), null);
 	const o = env.ORIGINS;
 	const admit = o === undefined ? undefined : () => st.tokens.take(
 	    la.origin, la.connectionsPerSecond, t.now(), (origin, want, limit) =>
@@ -342,7 +350,7 @@ async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
 	if (pools === undefined || p === undefined)
 		return undefined;
 	const out: Promise<PoolSummary>[] = [];
-	la.addresses.forEach((a, i) => {
+	la.addresses.forEach((a) => {
 		for (let shard = 0; shard < p.shards; shard++) {
 			/*
 			 * Within the Worker's subrequest limit (wrangler.jsonc),
@@ -352,8 +360,7 @@ async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
 				return;
 			budget.n--;
 			const id = poolName(la, a, shard);
-			const name = la.hideAddresses ? `address ${i + 1}, shard ` +
-			    `${shard}` : `${a.address}:${a.port}:${shard}`;
+			const name = `${a.address}:${a.port}:${shard}`;
 			out.push(pools.get(pools.idFromName(id),
 			    hintFor(la.locationHint)).stats()
 			    .then((stats) => ({ name, stats: stats ?? null }),
@@ -470,13 +477,16 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 	const las = h === undefined ? [] : [...h.origins.values()];
 	const verdicts = await st.consent.last(las, shared(env));
 	const origins = h === undefined ? undefined : await Promise.all(
-	    las.map(async (la, i) => ({ lookaside: la,
-	    consent: verdicts[i],
-	    pools: await poolStats(env, la, budget),
-	    history: await history(env, la, h.origins.size === 1) })));
+	    las.map(async (named, i) => {
+		const la = withAddresses(named, verdicts[i]);
+		return { lookaside: la, consent: verdicts[i],
+		    pools: await poolStats(env, la, budget),
+		    history: await history(env, la, h.origins.size === 1) };
+	    }));
 	const about = { host, lookaside: h, origins,
 	    contact: st.config?.contact ?? "jabley@strandkip.nl",
-	    broken: st.broken, why: st.why, resolver: st.config?.resolver };
+	    broken: st.broken, why: st.why, resolver: st.config?.resolver,
+	    notices: st.config?.notices };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
 		"content-type": html ? "text/html; charset=utf-8" :

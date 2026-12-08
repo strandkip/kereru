@@ -16,22 +16,20 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    check it with `make check-config CONFIG=that-file.json`, then
    paste it in the dashboard: the Worker's Settings, Variables and
    Secrets, Add variable, type JSON, name `KERERU_CONFIG`, then
-   Deploy. A JSON variable can be read back in the dashboard; nothing
-   in it needs hiding unless an origin's addresses are meant to stay
-   private, and then type Secret works too (or `npx wrangler secret
-   put KERERU_CONFIG < that-file.json`). Deploys leave either alone,
+   Deploy. A JSON variable can be read back in the dashboard, and
+   nothing in it needs hiding; type Secret works too (or `npx wrangler
+   secret put KERERU_CONFIG < that-file.json`). Deploys leave either alone,
    since `wrangler.jsonc` has `keep_vars`; ignore the dashboard's
    suggestion to copy the variable into it. Its form,
-   with placeholder names and addresses:
+   with placeholder names:
 
        {
          "lookaside": {
            "doh.example.net": {
              "origins": {
                "ns1.example.org": {
-                 "addresses": ["192.0.2.53", "2001:db8::53"],
                  "connectionsPerSecond": 100,
-                 "requireValidation": false,
+                 "requireAuthenticData": false,
                  "pool": { "shards": 1, "sessions": 4, "perSession": 32 }
                }
              },
@@ -48,9 +46,20 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    `https://NAME/ORIGIN/dns-query`, and there is no other. An origin
    may be under more than one name, with the same
    `connectionsPerSecond` under each, since the limit is the origin's.
-   `resolver`, `connectionsPerSecond`, `requireValidation` and
-   `experiments` may be left out; those are the defaults. Origin addresses may not be
-   Cloudflare's, and ports are 53, or 1024 and up. `pool` switches the
+   `resolver`, `connectionsPerSecond`, `requireAuthenticData` and
+   `experiments` may be left out; those are the defaults, so an
+   origin may be just `{}`. Its addresses come from its A and AAAA
+   records, port 53, looked up through `resolver` with the consent
+   record and believed as long; Cloudflare's own and special-purpose
+   ones (private, loopback, link local, multicast and the like) are
+   left out, and at most eight are used. The resolver must validate,
+   so that a bogus answer never comes back; `requireAuthenticData`
+   insists that both the consent record and the addresses are
+   authenticated by DNSSEC as well (AD set), which an unsigned zone's
+   cannot be. Before 8 December 2026 origins listed `addresses`,
+   `hideAddresses` and `requireValidation`; those are accepted and
+   ignored for now, `requireValidation` as `requireAuthenticData`,
+   and the page says they can go. `pool` switches the
    lookaside to pipelined sessions held by pool objects (option B in
    the design); without it, each query has a connection of its own
    (option A). `"pool": {}` takes the defaults shown: shards are pool
@@ -62,8 +71,7 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    method gets 405), and `no-store` (answers carry
    `Cache-Control: no-store` rather than a max-age).
    Each lookaside's front page shows its configuration, defaults
-   filled in; `"hideAddresses": true` in an origin leaves its
-   addresses off it, for an origin whose addresses are not public.
+   filled in.
    `"locationHint"` in an origin places its pool objects and its
    connection limiter in one of Cloudflare's regions, ideally the one
    the origin is in: `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`,
