@@ -27,6 +27,7 @@ import { Window } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
 import { type Row, view } from "../src/history.ts";
 import { parseConfig } from "../src/config.ts";
+import type { Stored } from "../src/consent.ts";
 import { O_COOKIE, O_EDE, O_PADDING, layout, options, setId } from
     "../src/msg.ts";
 import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
@@ -844,4 +845,104 @@ test("a name with one origin counts the rows stored under its old name",
 	    "ns2.example.com": { addresses: ["198.51.100.54"] } } } },
 	    contact: "hostmaster@example.org" });
 	assert.match(await run(two), /In the last day: 0 queries received over DoH; 40 sent/);
+});
+
+test("isolates share consent verdicts through the Consent object",
+    async () => {
+	const store = new Map<string, unknown>();
+	let down = false;
+	const CONSENT: Env["CONSENT"] = {
+		idFromName: (n: string) => n,
+		get: (id: unknown) => {
+			assert.equal(id, "consent");
+			return {
+				get: async (keys: string[]) => {
+					if (down)
+						throw new Error("no Consent object");
+					return Object.fromEntries(keys.filter((k) =>
+					    store.has(k)).map((k) => [k, store.get(k)])) as
+					    Record<string, Stored>;
+				},
+				put: async (k: string, s: Stored) => {
+					if (down)
+						throw new Error("no Consent object");
+					store.set(k, structuredClone(s));
+				},
+			};
+		},
+	};
+	const s = setup({ env: { CONSENT } });
+	const other = new State();
+	const postAs = (st: State) => handleRequest(new Request(
+	    `https://${HOST}${DOH}`, { method: "POST", headers: {
+	    "content-type": "application/dns-message" }, body: msg({}) }),
+	    s.env, s.net, st);
+	const pageAs = async (st: State) => (await handleRequest(new Request(
+	    `https://${HOST}/llms.txt`), s.env, s.net, st)).text();
+	/* Before any query, nobody knows. */
+	assert.match(await pageAs(other), /\| unknown \|/);
+	assert.equal((await s.post(msg({}))).status, 200);
+	assert.equal(s.net.dohSent.length, 1);
+	assert.ok(store.has("doh.example.net/ns1.example.org"));
+	/* Another isolate takes the verdict, and shows it, without asking. */
+	assert.match(await pageAs(other), /\| yes \|/);
+	assert.equal((await postAs(other)).status, 200);
+	assert.equal(s.net.dohSent.length, 1);
+	assert.equal(s.net.sent.length, 2);
+	/* Once it lapses, the next isolate looks again. */
+	s.net.clock += 601_000;
+	const third = new State();
+	assert.equal((await postAs(third)).status, 200);
+	assert.equal(s.net.dohSent.length, 2);
+	/* A verdict that claims to hold longer than any may is ignored. */
+	const k = "doh.example.net/ns1.example.org";
+	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock },
+	    until: s.net.clock + 7_200_000 });
+	await postAs(new State());
+	assert.equal(s.net.dohSent.length, 3);
+	/* So is one that is not a verdict at all. */
+	for (const verdict of ["yes", { ok: true, reason: "x" },
+	    { ok: 1, reason: "x", checked: 0 }]) {
+		store.set(k, { verdict, until: s.net.clock + 60_000 });
+		await postAs(new State());
+	}
+	assert.equal(s.net.dohSent.length, 6);
+	/* Without the object, each isolate looks for itself, as before. */
+	down = true;
+	const r = await postAs(new State());
+	assert.equal(r.status, 200);
+	assert.equal(s.net.dohSent.length, 7);
+	assert.match(await pageAs(new State()), /\| unknown \|/);
+});
+
+test("a shared refusal is shared too, and the page shows the newer " +
+    "verdict", async () => {
+	const store = new Map<string, Stored>();
+	const CONSENT: Env["CONSENT"] = {
+		idFromName: (n: string) => n,
+		get: () => ({
+			get: async (keys: string[]) => Object.fromEntries(keys
+			    .filter((k) => store.has(k)).map((k) => [k,
+			    store.get(k) as Stored])),
+			put: async (k: string, v: Stored) => { store.set(k, v); },
+		}),
+	};
+	const s = setup({ env: { CONSENT }, resolver: (q) => reply(q) });
+	const a = await body(await s.post(msg({})));
+	assert.equal(a[3] & 0x0f, 5);
+	assert.equal(s.net.sent.length, 0);
+	assert.equal(store.get("doh.example.net/ns1.example.org")?.verdict.ok,
+	    false);
+	/* Another isolate refuses too, without a lookup of its own. */
+	const other = new State();
+	const r = await handleRequest(new Request(`https://${HOST}${DOH}`,
+	    { method: "POST", headers: { "content-type":
+	    "application/dns-message" }, body: msg({}) }), s.env, s.net, other);
+	assert.equal((await body(r))[3] & 0x0f, 5);
+	assert.equal(s.net.dohSent.length, 1);
+	/* A newer verdict from elsewhere wins over this isolate's own. */
+	store.set("doh.example.net/ns1.example.org", { verdict: { ok: true,
+	    reason: "found elsewhere", checked: s.net.clock + 1 },
+	    until: s.net.clock + 60_000 });
+	assert.match(await (await s.get("/llms.txt")).text(), /\| yes \|[^]*That record is found \(found elsewhere\)/);
 });

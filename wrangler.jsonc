@@ -40,19 +40,24 @@
 			// One: per-minute totals for the front page, kept a week in
 			// its SQLite storage. Counts only (docs/decisions/0002,
 			// "No logs").
-			{ "name": "HISTORY", "class_name": "History" }
+			{ "name": "HISTORY", "class_name": "History" },
+			// One: the last consent verdict for each lookaside name and
+			// origin, shared between isolates (src/consent.ts).
+			{ "name": "CONSENT", "class_name": "Consent" }
 		]
 	},
 	"migrations": [
 		{ "tag": "v1",
 		    "new_sqlite_classes": ["QueryCounter", "OriginLimiter"] },
 		{ "tag": "v2", "new_sqlite_classes": ["OriginPool"] },
-		{ "tag": "v3", "new_sqlite_classes": ["History"] }
+		{ "tag": "v3", "new_sqlite_classes": ["History"] },
+		{ "tag": "v4", "new_sqlite_classes": ["Consent"] }
 	],
-	// A ceiling for bugs. Subrequests for a query: one consent lookup,
-	// two origin tries (each a pool call, or a connection and a
-	// fallback), one counter report, one origin lease, one History
-	// report: 9. The front page asks each pool object for its counts,
-	// up to 16 shards for each origin address, and History once.
+	// A ceiling for bugs. Subrequests for a query: consent from the
+	// Consent object, a lookup and a write back to it, two origin
+	// tries (each a pool call, or a connection and a fallback), one
+	// counter report, one origin lease, one History report: 11. The
+	// front page asks Consent once, up to 24 pool objects for their
+	// counts, and History once for each origin, at most 8: 33.
 	"limits": { "cpu_ms": 50, "subrequests": 40 }
 }
