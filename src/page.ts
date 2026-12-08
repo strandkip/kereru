@@ -172,21 +172,20 @@ function originServer(la: Lookaside): string {
 }
 
 /* What anyone who does not scroll should see: the service, live. */
-function serverStatus(a: About, h: Host): Section {
-	const n = h.origins.size;
+function serverStatus(a: About): Section {
 	return { heading: "Server Status", table: { linkColumn: 2,
 	    head: ["DoH URL template", "Origin Consent", "Origin server"],
 	    rows: (a.origins ?? []).map((o) => ({ link: anchor(o.lookaside),
 	    linkText: o.lookaside.key,
 	    cells: [`https://${a.host}${o.lookaside.dohpath}`,
 	    consentWord(o.consent), originServer(o.lookaside)] })) }, paras: [
-		`${a.host} stands in for ${n === 1 ? "this name server" :
-		`these ${n} name servers`}. Origin Consent is whether the ` +
-		"origin's SVCB record naming this server was found at the last " +
-		"check: unknown until the first query for it. Without it, " +
-		"every query for that origin gets REFUSED, with Extended DNS " +
-		"Error 18 (Prohibited) saying what is missing. Each origin's " +
-		"section below has its record, connections and activity.",
+		`${a.host} receives queries over DoH and proxies them to the ` +
+		"nameservers above over TCP. Origin Consent is whether an SVCB " +
+		`record naming ${a.host} was found at the last check: unknown ` +
+		"until the first query for it. Without it, every query for that " +
+		"origin gets REFUSED, with Extended DNS Error 18 (Prohibited) " +
+		"saying what is missing. More information about queries to each " +
+		"origin server can be found in the sections below.",
 	] };
 }
 
@@ -243,7 +242,7 @@ function sections(a: About): Section[] {
 		return [what, { heading: "This host", paras: [
 		    `${a.host} is not a lookaside name, so DoH queries sent here ` +
 		    "get 421 Misdirected Request."] }, ...tail(a)];
-	const out: Section[] = [serverStatus(a, h), what,
+	const out: Section[] = [serverStatus(a), what,
 	    ...(a.origins ?? []).map(originSection)];
 	out.push({ heading: "Worker Configuration", paras: [
 		"As this server read it, with defaults filled in:",

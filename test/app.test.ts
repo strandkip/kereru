@@ -432,7 +432,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const t = await (await get("/")).text();
 	/* Server Status comes first, with a row for the origin. */
 	assert.match(t, /^# kereru running as doh\.example\.net\n\nkereru [0-9.]+\n\n## Server Status\n\n\| DoH URL template \| Origin Consent \| Origin server \|\n\| --- \| --- \| --- \|\n\| https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\} \| unknown \| ns1\.example\.org \(192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\) \|\n/);
-	assert.match(t, /stands in for this name server\./);
+	assert.match(t, /\ndoh\.example\.net receives queries over DoH and proxies them to the nameservers above over TCP\. Origin Consent is whether an SVCB record naming doh\.example\.net was found at the last check: unknown until the first query for it\. Without it, every query for that origin gets REFUSED, with Extended DNS Error 18 \(Prohibited\) saying what is missing\. More information about queries to each origin server can be found in the sections below\.\n/);
 	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /not checked yet/);
@@ -772,7 +772,6 @@ test("one name, two origins: each its own addresses, consent and counts",
 	    "lookaside:doh.example.net/ns2.example.com",
 	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /stands in for these 2 name servers\./);
 	assert.match(t, /ns1\.example\.org\/dns-query\{\?dns\} \| yes \| ns1\.example\.org \(192\.0\.2\.53\) \|\n\| https:\/\/doh\.example\.net\/ns2\.example\.com\/dns-query\{\?dns\} \| yes \| ns2\.example\.com \(198\.51\.100\.54\) \|/);
 	assert.match(t, /## Origin ns1\.example\.org\n/);
 	assert.match(t, /## Origin ns2\.example\.com\n/);
