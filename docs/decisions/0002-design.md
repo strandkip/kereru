@@ -96,8 +96,13 @@ mistake in the configuration.
   would have it; a flag per origin can require AD for anyone
   who wants the stricter rule. A bogus answer (SERVFAIL from a
   validating resolver) counts as no consent.
-- **Caching.** The result is kept per isolate, for the RRset's TTL, held between 60 seconds
-  and an hour. A lookup that fails (timeout, SERVFAIL) counts as no
+- **Caching.** The result is kept for the RRset's TTL, held between
+  60 seconds and an hour, in each isolate and, since 8 December 2026,
+  in one Consent object that every isolate asks before looking the
+  record up itself, so that a new isolate takes a verdict another has
+  reached and the page shows the latest. The object holds only
+  verdicts the Worker reached; if it cannot be reached, the isolate
+  looks the record up as before. A lookup that fails (timeout, SERVFAIL) counts as no
   consent and is retried after 60 seconds, so the proxy fails closed
   without hammering the resolver. Withdrawing consent therefore takes
   effect within the record's TTL, at most an hour.
@@ -475,7 +480,8 @@ remains is protecting the origin, and the bill:
   nothing per query.
 - The rate limiter and the counter hold counts: per address for at
   most a minute, and one hourly total. The pool holds queries only
-  while they are in flight.
+  while they are in flight. The Consent object holds the last consent
+  verdict for each origin: yes or no, the reason, and two times.
 - Not ours to switch off, and the page says so plainly: Cloudflare's
   own aggregate metrics for the zone, the Worker and the objects
   (request counts, errors).

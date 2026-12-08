@@ -284,9 +284,10 @@ function tail(a: About): Section[] {
 		"Nothing: no queries, answers or addresses are logged or " +
 		"stored. A rate limiter counts queries per client address for a " +
 		"minute, a counter totals queries per hour, and pool objects " +
-		"count their connections and queries. Cloudflare keeps " +
-		"its own aggregate request counts for the service, which kereru " +
-		"cannot switch off.",
+		"count their connections and queries. The last consent " +
+		"verdict for each origin is kept, and dropped a day after it " +
+		"lapses. Cloudflare keeps its own aggregate request counts " +
+		"for the service, which kereru cannot switch off.",
 	]]);
 	out.push(["Limits", [
 		`${QUERIES_PER_MINUTE} queries a minute per client address; ` +

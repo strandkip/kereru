@@ -26,6 +26,13 @@
  * DoH and kept for the RRset's TTL, between CONSENT_MIN_S and
  * CONSENT_MAX_S; a lookup that fails counts as no consent and is tried
  * again after CONSENT_RETRY_S.
+ *
+ * Each isolate keeps its verdicts in memory, and shares them through a
+ * Shared store (the Consent object), so that an isolate new to an
+ * origin need not look it up again while another's verdict holds, and
+ * the page shows the last verdict any isolate reached. The store only
+ * ever holds verdicts this code reached itself; if it cannot be
+ * reached, the isolate looks the record up as before.
  */
 
 import type { Config, Lookaside } from "./config.ts";
@@ -46,6 +53,28 @@ interface Entry {
 	until: number;
 }
 
+/* A verdict and when it lapses, in milliseconds. */
+export interface Stored {
+	verdict: Verdict;
+	until: number;
+}
+
+export interface Shared {
+	get(keys: string[]): Promise<Record<string, Stored>>;
+	put(key: string, s: Stored): Promise<void>;
+}
+
+export const consentKey = (la: Lookaside) => `${la.host}/${la.key}`;
+
+export function isStored(s: unknown): s is Stored {
+	const o = s as Stored;
+	return typeof o === "object" && o !== null &&
+	    typeof o.until === "number" && typeof o.verdict === "object" &&
+	    o.verdict !== null && typeof o.verdict.ok === "boolean" &&
+	    typeof o.verdict.reason === "string" &&
+	    typeof o.verdict.checked === "number";
+}
+
 const RCODES = ["NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP",
     "REFUSED"];
 
@@ -53,32 +82,70 @@ export class ConsentCache {
 	private entries = new Map<string, Entry>();
 	private settled = new Map<string, Verdict>();
 
-	/* The last verdict reached for an origin, for the page. */
-	last(la: Lookaside): Verdict | undefined {
-		return this.settled.get(cacheKey(la));
+	/*
+	 * The last verdict reached for each origin, for the page: the
+	 * shared one if it is newer than this isolate's own.
+	 */
+	async last(las: Lookaside[], shared?: Shared):
+	    Promise<(Verdict | undefined)[]> {
+		let got: Record<string, Stored> = {};
+		if (shared !== undefined && las.length > 0) {
+			try {
+				got = await shared.get(las.map(consentKey));
+			} catch {
+				/* This isolate's own, then. */
+			}
+		}
+		return las.map((la) => {
+			const mine = this.settled.get(consentKey(la));
+			const s = got[consentKey(la)];
+			const theirs = isStored(s) ? s.verdict : undefined;
+			return mine === undefined || (theirs !== undefined &&
+			    theirs.checked > mine.checked) ? theirs : mine;
+		});
 	}
 
-	check(t: Transport, cfg: Config, la: Lookaside): Promise<Verdict> {
+	check(t: Transport, cfg: Config, la: Lookaside, shared?: Shared):
+	    Promise<Verdict> {
 		const now = t.now();
-		const k = cacheKey(la);
+		const k = consentKey(la);
 		const e = this.entries.get(k);
 		if (e !== undefined && now < e.until)
 			return e.verdict;
 		const entry: Entry = {
 			/* Until it settles, callers share the one lookup. */
 			until: Infinity,
-			verdict: lookup(t, cfg, la).then(([v, ttl]) => {
-				entry.until = t.now() + ttl * 1000;
-				this.settled.set(k, v);
-				return v;
+			verdict: this.find(t, cfg, la, shared).then((s) => {
+				entry.until = s.until;
+				this.settled.set(k, s.verdict);
+				return s.verdict;
 			}),
 		};
 		this.entries.set(k, entry);
 		return entry.verdict;
 	}
-}
 
-const cacheKey = (la: Lookaside) => `${la.host}/${la.key}`;
+	/* Another isolate's verdict while it holds, else a lookup. */
+	private async find(t: Transport, cfg: Config, la: Lookaside,
+	    shared?: Shared): Promise<Stored> {
+		const k = consentKey(la);
+		if (shared !== undefined) {
+			try {
+				const s = (await shared.get([k]))[k];
+				if (isStored(s) && t.now() < s.until &&
+				    s.until - t.now() <= CONSENT_MAX_S * 1000)
+					return s;
+			} catch {
+				/* Look it up ourselves. */
+			}
+		}
+		const [verdict, ttl] = await lookup(t, cfg, la);
+		const s = { verdict, until: t.now() + ttl * 1000 };
+		if (shared !== undefined)
+			await shared.put(k, s).catch(() => {});
+		return s;
+	}
+}
 
 async function lookup(t: Transport, cfg: Config, la: Lookaside):
     Promise<[Verdict, number]> {

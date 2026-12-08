@@ -27,7 +27,7 @@
 import { type Config, ConfigError, DOH_SUFFIX, type Lookaside,
     parseConfig } from
     "./config.ts";
-import { ConsentCache } from "./consent.ts";
+import { ConsentCache, type Shared, type Stored } from "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
 import { EDE_NETWORK_ERROR, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
     RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
@@ -67,6 +67,12 @@ export interface Env {
 		get(id: unknown): { query(address: string, port: number,
 		    q: Uint8Array, o: PoolCall): Promise<PoolResult>;
 		    stats(): Promise<PoolStats | undefined> };
+	};
+	CONSENT?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { get(keys: string[]):
+		    Promise<Record<string, Stored>>;
+		    put(key: string, s: Stored): Promise<void> };
 	};
 	ORIGINS?: {
 		idFromName(name: string): unknown;
@@ -245,7 +251,7 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 		    code: EDE_NETWORK_ERROR,
 		    text: "the service's hourly query limit is reached" } }),
 		    null);
-	const v = await st.consent.check(t, cfg, la);
+	const v = await st.consent.check(t, cfg, la, shared(env));
 	if (!v.ok)
 		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
 		    code: EDE_PROHIBITED, text: v.reason } }), null);
@@ -291,6 +297,15 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 }
 
 const POOLS_SHOWN = 24;
+
+/* The Consent object, which shares verdicts between isolates. */
+function shared(env: Env): Shared | undefined {
+	const c = env.CONSENT;
+	if (c === undefined)
+		return undefined;
+	const o = () => c.get(c.idFromName("consent"));
+	return { get: (keys) => o().get(keys), put: (k, s) => o().put(k, s) };
+}
 
 /* The counts over time, for the front page, if History answers. */
 async function history(env: Env, la: Lookaside, only: boolean):
@@ -438,9 +453,11 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 		return text(405, "use GET", { allow: "GET, HEAD" });
 	const h = st.config?.lookaside.get(host);
 	const budget = { n: POOLS_SHOWN };
+	const las = h === undefined ? [] : [...h.origins.values()];
+	const verdicts = await st.consent.last(las, shared(env));
 	const origins = h === undefined ? undefined : await Promise.all(
-	    [...h.origins.values()].map(async (la) => ({ lookaside: la,
-	    consent: st.consent.last(la),
+	    las.map(async (la, i) => ({ lookaside: la,
+	    consent: verdicts[i],
 	    pools: await poolStats(env, la, budget),
 	    history: await history(env, la, h.origins.size === 1) })));
 	const about = { host, lookaside: h, origins,

@@ -32,6 +32,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Env, PoolCall, PoolResult } from "./app.ts";
+import { type Stored, isStored } from "./consent.ts";
 import { Batch, FLUSH_MS, HISTORY_DAYS, type Row, type View, originSeries,
     view } from "./history.ts";
 import { type Lease, Tokens, Window } from "./lease.ts";
@@ -203,5 +204,32 @@ export class History extends DurableObject<Env> {
 		    series: r.series, minute: r.minute, queries: r.queries,
 		    originQueries: r.origin_queries, connections: r.connections }));
 		return view(rows, las, origin, now);
+	}
+}
+
+/*
+ * The one Consent object: the last consent verdict any isolate
+ * reached for each lookaside name and origin, with when it lapses
+ * (consent.ts). A verdict, its reason and two times; nothing about
+ * any query. Verdicts a day past their time are dropped.
+ */
+export class Consent extends DurableObject<Env> {
+	async get(keys: string[]): Promise<Record<string, Stored>> {
+		const ks = keys.filter((k) => typeof k === "string" &&
+		    k.length <= 300).slice(0, 16);
+		const got = await this.ctx.storage.get<Stored>(ks);
+		return Object.fromEntries(got);
+	}
+
+	async put(key: string, s: Stored): Promise<void> {
+		if (typeof key !== "string" || key.length > 300 || !isStored(s))
+			return;
+		await this.ctx.storage.put(key, s);
+		const old = Date.now() - 86_400_000;
+		const all = await this.ctx.storage.list<Stored>({ limit: 1000 });
+		const gone = [...all].filter(([, v]) => !isStored(v) ||
+		    v.until < old).map(([k]) => k);
+		if (gone.length > 0)
+			await this.ctx.storage.delete(gone);
 	}
 }
