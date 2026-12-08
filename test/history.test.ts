@@ -23,7 +23,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Batch, FLUSH_COUNT, FLUSH_MS, type Row, bars, perConnection, view,
+import { Batch, FLUSH_COUNT, FLUSH_MS, type Row, bars, mergeViews,
+    perConnection, view,
     viewCharts, viewText } from "../src/history.ts";
 
 const T = Date.parse("2026-12-07T12:00:30Z");
@@ -133,4 +134,24 @@ test("a bar chart scales to its largest value, and skips empty bars", () => {
 	const h = [...svg.matchAll(/height="([\d.]+)"/g)].map((m) => Number(m[1]));
 	assert.deepEqual(h, [48, 96]);
 	assert.match(bars([0], ["a"], "T", "u"), /<text x="0" y="12">1<\/text>/);
+});
+
+test("views merge bucket by bucket, totals too", () => {
+	const v1 = view([row("lookaside:a", 0, { queries: 2 }),
+	    row("origin:o", 0, { originQueries: 4, connections: 2 })],
+	    "lookaside:a", "origin:o", M);
+	const v2 = view([row("lookaside:b", 0, { queries: 3 }),
+	    row("origin:p", 30, { originQueries: 6, connections: 1 })],
+	    "lookaside:b", "origin:p", M);
+	const m = mergeViews([v1, v2]);
+	assert.ok(m !== undefined);
+	assert.equal(m.lookaside.length, v1.lookaside.length);
+	assert.equal(m.lookaside.at(-1)?.queries, 5);
+	assert.equal(m.origin.at(-1)?.originQueries, 4);
+	assert.equal(m.origin.at(-4)?.originQueries, 6);
+	assert.deepEqual(m.totals.map((t) => [t.label, t.lookaside.queries,
+	    t.origin.originQueries, t.origin.connections]),
+	    [["the last hour", 5, 10, 3], ["the last day", 5, 10, 3],
+	    ["the last week", 5, 10, 3]]);
+	assert.equal(mergeViews([]), undefined);
 });

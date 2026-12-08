@@ -154,6 +154,33 @@ export function view(rows: Row[], lookaside: string | string[],
 	return { now: nowMinute, step, lookaside: la, origin: or, totals };
 }
 
+/*
+ * Several views as one, bucket by bucket, for the whole server: the
+ * views are made within moments of each other, so their buckets line
+ * up. undefined if there are none.
+ */
+export function mergeViews(vs: View[]): View | undefined {
+	if (vs.length === 0)
+		return undefined;
+	const sum = (pick: (v: View) => Counts[]) => pick(vs[0]).map((_, i) => {
+		const c = zero();
+		for (const v of vs)
+			if (pick(v)[i] !== undefined)
+				addTo(c, pick(v)[i]);
+		return c;
+	});
+	return { now: vs[0].now, step: vs[0].step,
+	    lookaside: sum((v) => v.lookaside), origin: sum((v) => v.origin),
+	    totals: vs[0].totals.map((t, i) => {
+		const la = zero(), or = zero();
+		for (const v of vs) {
+			addTo(la, v.totals[i].lookaside);
+			addTo(or, v.totals[i].origin);
+		}
+		return { label: t.label, lookaside: la, origin: or };
+	    }) };
+}
+
 function addTo(a: Counts, b: Counts): void {
 	a.queries += b.queries;
 	a.originQueries += b.originQueries;
