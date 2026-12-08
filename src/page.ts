@@ -73,6 +73,8 @@ export function configJson(a: About): string | undefined {
 		};
 		if (la.pool !== undefined)
 			o.pool = la.pool;
+		if (la.locationHint !== undefined)
+			o.locationHint = la.locationHint;
 		origins[la.key] = o;
 	}
 	const out: Record<string, unknown> = {};
@@ -262,7 +264,7 @@ function sections(a: About): Section[] {
 		    "get 421 Misdirected Request."] }, ...tail(a)];
 	const out: Section[] = [serverStatus(a), what,
 	    { heading: "More Information", paras: [] },
-	    { heading: "Server Configuration", level: 3, collapsed: true,
+	    { heading: "Configuration", level: 3, collapsed: true,
 	    paras: [
 		"As this server read it, with defaults filled in:",
 		configJson(a) ?? "",
