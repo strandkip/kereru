@@ -59,6 +59,10 @@ test("a good configuration parses, with defaults filled in", () => {
 	assert.equal(la.pool, undefined);
 	assert.deepEqual(la.experiments, []);
 	assert.equal(la.hideAddresses, false);
+	assert.equal(la.locationHint, undefined);
+	O(good).locationHint = "weur";
+	assert.equal(parsedOrigin(good)?.locationHint, "weur");
+	delete O(good).locationHint;
 });
 
 test("experiments: known ones only, once each, not both methods", () => {
@@ -161,6 +165,12 @@ test("bad configurations are refused, with a reason", () => {
 	bad((j) => { O(j).addresses = ["192.0.2.1:22"]; }, /port/);
 	bad((j) => { O(j).addresses = ["104.16.1.1"]; }, /Cloudflare/);
 	bad((j) => { O(j).addresses = ["2606:4700::1111"]; }, /Cloudflare/);
+	bad((j) => { O(j).locationHint = "ams"; },
+	    /locationHint must be one of wnam, enam, sam, weur/);
+	bad((j) => {
+		j.lookaside["doh2.example.net"] = { origins: { "ns1.example.org":
+		    { ...O(j), locationHint: "weur" } } };
+	}, /one origin, one place/);
 	bad((j) => { O(j).hideAddresses = "yes"; },
 	    /hideAddresses must be true or false/);
 	bad((j) => { O(j).requireValidation = 1; },

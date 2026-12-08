@@ -228,7 +228,10 @@ change in what resolvers see is deliberate:
   no use for an HTTP cache in between. Built as `no-store`.
 - **0-RTT.** TLS 1.3 early data is safe for DNS queries, which are
   idempotent. It is a zone setting at Cloudflare, so it applies to all
-  lookaside names on that zone at once.
+  lookaside names on that zone at once. Cloudflare takes early data
+  only for GET, and marks such requests `Early-Data: 1`; kereru counts
+  them beside the queries received (8 December 2026), to see which
+  resolvers use it.
 - **h3 only, or h2 only,** through the `alpn` in the SVCB record.
 
 ### Everything else over HTTPS
@@ -409,8 +412,11 @@ idle timeout, if the origin gave one.
   would undo the cap.
 - **Configuration.** `pool` in a lookaside's configuration switches it
   to B, with `shards`, `sessions` and `perSession` (defaults 1, 4 and
-  32); without it, the lookaside uses A. A location hint, to put each
-  object near its origin, is not built yet.
+  32); without it, the lookaside uses A. `locationHint` on an origin
+  (built 8 December 2026) names the Cloudflare region to make its pool
+  objects and its limiter in, so that they sit near it. A hint counts
+  only when an object is first made, and objects never move, so the
+  hint is part of each object's name: a new hint means new objects.
 
 ### Watching it
 

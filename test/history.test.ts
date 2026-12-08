@@ -33,19 +33,20 @@ const M = Math.floor(T / 60_000);
 test("a batch is due after a second, or after enough events", () => {
 	const b = new Batch();
 	assert.equal(b.take(T), undefined);
-	b.add("lookaside:a", T, { queries: 1 });
+	b.add("lookaside:a", T, { queries: 1, earlyData: 1 });
 	/* The first report goes at once: nothing was sent before. */
 	let rows = b.take(T);
 	assert.deepEqual(rows, [{ series: "lookaside:a", minute: M, queries: 1,
-	    originQueries: 0, connections: 0 }]);
+	    earlyData: 1, originQueries: 0, connections: 0 }]);
 	b.add("lookaside:a", T + 10, { queries: 1 });
 	b.add("lookaside:a", T + 20, { queries: 1 });
 	b.add("origin:o", T + 20, { connections: 1, originQueries: 3 });
 	assert.equal(b.take(T + FLUSH_MS - 1), undefined);
 	rows = b.take(T + FLUSH_MS);
 	assert.deepEqual(rows, [{ series: "lookaside:a", minute: M, queries: 2,
-	    originQueries: 0, connections: 0 }, { series: "origin:o", minute: M,
-	    originQueries: 3, connections: 1, queries: 0 }]);
+	    earlyData: 0, originQueries: 0, connections: 0 }, { series:
+	    "origin:o", minute: M, originQueries: 3, connections: 1, queries: 0,
+	    earlyData: 0 }]);
 	/* A full batch goes at once; force sends whatever is there. */
 	for (let i = 0; i < FLUSH_COUNT - 1; i++)
 		b.add("lookaside:a", T + FLUSH_MS + 1, { queries: 1 });
@@ -65,7 +66,8 @@ test("a batch is due after a second, or after enough events", () => {
 });
 
 const row = (series: string, ago: number, c: Partial<Row>): Row => ({
-	series, minute: M - ago, queries: 0, originQueries: 0, connections: 0,
+	series, minute: M - ago, queries: 0, earlyData: 0, originQueries: 0,
+	connections: 0,
 	...c,
 });
 
@@ -104,22 +106,23 @@ test("a view buckets the last day and totals the hour, day and week", () => {
 });
 
 test("queries per connection, in text and in charts", () => {
-	assert.equal(perConnection({ queries: 0, originQueries: 7,
+	assert.equal(perConnection({ queries: 0, earlyData: 0, originQueries: 7,
 	    connections: 0 }), "-");
-	assert.equal(perConnection({ queries: 0, originQueries: 10,
+	assert.equal(perConnection({ queries: 0, earlyData: 0, originQueries: 10,
 	    connections: 3 }), "3.3");
-	const v = view([row("lookaside:a", 0, { queries: 3 }),
+	const v = view([row("lookaside:a", 0, { queries: 3, earlyData: 2 }),
 	    row("origin:o", 0, { originQueries: 12, connections: 2 }),
 	    row("origin:o", 70, { originQueries: 1, connections: 1 })],
 	    "lookaside:a", "origin:o", M);
 	const t = viewText(v);
-	assert.equal(t[0], "In the last hour: 3 queries received over DoH; 12 sent to the " +
+	assert.equal(t[0], "In the last hour: 3 queries received over DoH, 2 of them as " +
+	    "0-RTT early data; 12 sent to the " +
 	    "origin over 2 connections, 6 per connection.");
 	const table = t[3].split("\n");
 	assert.equal(table.length, 25);
-	assert.match(table[24], /^12:00 +3 +12 +2 +6$/);
-	assert.match(table[23], /^11:00 +0 +1 +1 +1$/);
-	assert.match(table[1], /^13:00 +0 +0 +0 +-$/);
+	assert.match(table[24], /^12:00 +3 +2 +12 +2 +6$/);
+	assert.match(table[23], /^11:00 +0 +0 +1 +1 +1$/);
+	assert.match(table[1], /^13:00 +0 +0 +0 +0 +-$/);
 	const c = viewCharts(v);
 	assert.doesNotMatch(c, /<script/i);
 	assert.match(c, /<title>12:00: 3 queries<\/title>/);

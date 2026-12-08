@@ -668,9 +668,9 @@ test("counts go to History in batches, after the response", async () => {
 	const minute = Math.floor(s.net.clock / 60_000);
 	assert.deepEqual(stored, [
 		{ series: "lookaside:doh.example.net/ns1.example.org", minute, queries: 1,
-		    originQueries: 0, connections: 0 },
+		    earlyData: 0, originQueries: 0, connections: 0 },
 		{ series: "origin:ns1.example.org.", minute, queries: 0,
-		    originQueries: 1, connections: 1 },
+		    earlyData: 0, originQueries: 1, connections: 1 },
 	]);
 	/* Within the second, held back; then sent together. */
 	await post(msg({}));
@@ -687,15 +687,24 @@ test("counts go to History in batches, after the response", async () => {
 	s.net.clock += 1_000;
 	await post(msg({}));
 	await Promise.all(waits);
-	const sum = (series: string, k: "queries" | "connections") =>
+	s.net.clock += 1_000;
+	/* Cloudflare marks a request sent as 0-RTT early data. */
+	assert.equal((await handleRequest(new Request(`https://${HOST}${DOH}` +
+	    `?dns=${b64url(msg({}))}`, { headers: { "early-data": "1" } }),
+	    s.env, s.net, s.st, (p) => waits.push(p))).status, 200);
+	await Promise.all(waits);
+	const sum = (series: string,
+	    k: "queries" | "connections" | "earlyData") =>
 	    stored.filter((r) => r.series === series).reduce((n, r) => n + r[k],
 	    0);
-	assert.equal(sum("lookaside:doh.example.net/ns1.example.org", "queries"), 5);
-	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
+	assert.equal(sum("lookaside:doh.example.net/ns1.example.org", "queries"), 6);
+	assert.equal(sum("lookaside:doh.example.net/ns1.example.org", "earlyData"),
+	    1);
+	assert.equal(sum("origin:ns1.example.org.", "connections"), 6);
 	/* The pages show the activity. */
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /In the last hour: 5 queries received over DoH; 5 sent to the origin over 5 connections, 1 per connection\./);
-	assert.match(t, /Hour ending \(UTC\) +queries/);
+	assert.match(t, /In the last hour: 6 queries received over DoH, 1 of them as 0-RTT early data; 6 sent to the origin over 6 connections, 1 per connection\./);
+	assert.match(t, /Hour ending \(UTC\) +queries +early data/);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	assert.match(h, /<svg viewBox/);
@@ -785,15 +794,15 @@ test("one name, two origins: each its own addresses, consent and counts",
 	assert.match(t, /\n## More Information\n\n### Server Configuration\n[^]*\n### Origin server ns1\.example\.org\n[^]*\n### Origin server ns2\.example\.com\n/);
 	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
 	assert.equal(t.match(/That record is found/g)?.length, 2);
-	assert.deepEqual(t.match(/In the last day: \d+ queries received over DoH; \d+ sent/g),
-	    ["In the last day: 3 queries received over DoH; 2 sent",
-	    "In the last day: 2 queries received over DoH; 1 sent",
-	    "In the last day: 1 queries received over DoH; 1 sent"]);
+	assert.deepEqual(t.match(/In the last day: \d+ queries received over DoH, 0 of them as 0-RTT early data; \d+ sent/g),
+	    ["In the last day: 3 queries received over DoH, 0 of them as 0-RTT early data; 2 sent",
+	    "In the last day: 2 queries received over DoH, 0 of them as 0-RTT early data; 1 sent",
+	    "In the last day: 1 queries received over DoH, 0 of them as 0-RTT early data; 1 sent"]);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	/* Two charts for each origin, and two for the server as a whole. */
 	assert.equal(h.match(/<svg viewBox/g)?.length, 6);
-	assert.match(h, /\.<\/p>\n<p>In the last week: 3 queries received over DoH; 2 sent to origins over 2 connections, 1 per connection\.<\/p>\n<figure>/);
+	assert.match(h, /\.<\/p>\n<p>In the last week: 3 queries received over DoH, 0 of them as 0-RTT early data; 2 sent to origins over 2 connections, 1 per connection\.<\/p>\n<figure>/);
 });
 
 test("the front page asks at most 24 pool objects, over all origins",
@@ -832,19 +841,21 @@ test("a name with one origin counts the rows stored under its old name",
 		const s = setup({ config, env: { HISTORY } });
 		/* Counted before 8 December 2026, under the name alone. */
 		stored.push({ series: "lookaside:doh.example.net",
-		    minute: minute(s) - 120, queries: 40, originQueries: 0,
+		    minute: minute(s) - 120, queries: 40, earlyData: 0,
+		    originQueries: 0,
 		    connections: 0 }, { series: "origin:ns1.example.org.",
-		    minute: minute(s) - 120, queries: 0, originQueries: 40,
+		    minute: minute(s) - 120, queries: 0, earlyData: 0,
+		    originQueries: 40,
 		    connections: 20 });
 		return (await s.get("/llms.txt")).text();
 	};
-	assert.match(await run(), /In the last day: 40 queries received over DoH; 40 sent to the origin over 20 connections, 2 per connection\./);
+	assert.match(await run(), /In the last day: 40 queries received over DoH, 0 of them as 0-RTT early data; 40 sent to the origin over 20 connections, 2 per connection\./);
 	/* With two origins, the old rows cannot be split between them. */
 	const two = JSON.stringify({ lookaside: { [HOST]: { origins: {
 	    "ns1.example.org": { addresses: ["192.0.2.53"] },
 	    "ns2.example.com": { addresses: ["198.51.100.54"] } } } },
 	    contact: "hostmaster@example.org" });
-	assert.match(await run(two), /In the last day: 0 queries received over DoH; 40 sent/);
+	assert.match(await run(two), /In the last day: 0 queries received over DoH, 0 of them as 0-RTT early data; 40 sent/);
 });
 
 test("isolates share consent verdicts through the Consent object",
@@ -945,4 +956,59 @@ test("a shared refusal is shared too, and the page shows the newer " +
 	    reason: "found elsewhere", checked: s.net.clock + 1 },
 	    until: s.net.clock + 60_000 });
 	assert.match(await (await s.get("/llms.txt")).text(), /\| yes \|[^]*That record is found \(found elsewhere\)/);
+});
+
+test("a location hint places the origin's pool objects and limiter",
+    async () => {
+	const conf = (hint?: string) => JSON.stringify({ lookaside: { [HOST]: {
+	    origins: { "ns1.example.org": { addresses: ["192.0.2.53"],
+	    pool: { shards: 1 }, ...(hint ? { locationHint: hint } : {}) } } } },
+	    contact: "hostmaster@example.org" });
+	const got: { kind: string; name: unknown; o: unknown;
+	    call?: PoolCall }[] = [];
+	const env = (): Partial<Env> => ({
+		POOLS: { idFromName: (n: string) => n,
+		    get: (name: unknown, o?: unknown) => ({
+			query: async (_a: string, _p: number, q: Uint8Array,
+			    call: PoolCall) => {
+				got.push({ kind: "pool", name, o, call });
+				return { ok: true, answer: reply(q) } as PoolResult;
+			},
+			stats: async () => {
+				got.push({ kind: "stats", name, o });
+				return undefined;
+			} }) },
+		ORIGINS: { idFromName: (n: string) => n,
+		    get: (name: unknown, o?: unknown) => ({
+			lease: async () => {
+				got.push({ kind: "limiter", name, o });
+				return { granted: 10, validMs: 1000 };
+			} }) },
+	});
+	let s = setup({ config: conf("weur"), env: env() });
+	assert.equal((await s.post(msg({}))).status, 200);
+	await s.get("/llms.txt");
+	assert.deepEqual(got.map((g) => [g.kind, g.name, g.o]), [
+		["pool", "pool:weur:192.0.2.53:53:0", { locationHint: "weur" }],
+		["stats", "pool:weur:192.0.2.53:53:0", { locationHint: "weur" }],
+	]);
+	/* The pool object is told, for the limiter it asks. */
+	assert.equal(got[0].call?.locationHint, "weur");
+	/* Without a pool, the direct path asks the limiter, also placed. */
+	got.length = 0;
+	const direct = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53"],
+	    locationHint: "weur" } } } }, contact: "hostmaster@example.org" });
+	s = setup({ config: direct, env: env() });
+	await s.post(msg({}));
+	assert.deepEqual(got.map((g) => [g.kind, g.name, g.o]),
+	    [["limiter", "weur:ns1.example.org.", { locationHint: "weur" }]]);
+	/* No hint: the names and placement as before. */
+	got.length = 0;
+	s = setup({ config: conf(), env: env() });
+	await s.post(msg({}));
+	assert.deepEqual(got.map((g) => [g.kind, g.name, g.o]),
+	    [["pool", "pool:192.0.2.53:53:0", undefined]]);
+	assert.equal(got[0].call?.locationHint, undefined);
+	assert.ok(!("locationHint" in (got[0].call ?? {})));
 });

@@ -31,7 +31,9 @@
  */
 
 import { DurableObject } from "cloudflare:workers";
-import type { Env, PoolCall, PoolResult } from "./app.ts";
+import { type Env, type PoolCall, type PoolResult, hintFor } from
+    "./app.ts";
+import { limiterName } from "./config.ts";
 import { type Stored, isStored } from "./consent.ts";
 import { Batch, FLUSH_MS, HISTORY_DAYS, type Row, type View, originSeries,
     view } from "./history.ts";
@@ -125,7 +127,9 @@ export class OriginPool extends DurableObject<Env> {
 			const admit = limiter === undefined ? undefined :
 			    () => this.tokens.take(o.origin, o.connectionsPerSecond,
 			    Date.now(), (origin, want, limit) =>
-			    limiter.get(limiter.idFromName(origin)).lease(want, limit));
+			    limiter.get(limiter.idFromName(limiterName(origin,
+			    o.locationHint)), hintFor(o.locationHint))
+			    .lease(want, limit));
 			this.key = key;
 			this.reported = { opened: 0, queries: 0 };
 			this.pool = new Pool(address, port, poolDial, {
@@ -164,6 +168,17 @@ export class History extends DurableObject<Env> {
 		    "origin_queries INTEGER NOT NULL DEFAULT 0, " +
 		    "connections INTEGER NOT NULL DEFAULT 0, " +
 		    "PRIMARY KEY (series, minute))");
+		/*
+		 * Added 8 December 2026. SQLite has no ADD COLUMN IF NOT
+		 * EXISTS, so a column already there is the one error allowed.
+		 */
+		try {
+			ctx.storage.sql.exec("ALTER TABLE counts ADD COLUMN " +
+			    "early_data INTEGER NOT NULL DEFAULT 0");
+		} catch (e) {
+			if (!/duplicate column/i.test(String(e)))
+				throw e;
+		}
 	}
 
 	async add(rows: Row[]): Promise<void> {
@@ -173,12 +188,15 @@ export class History extends DurableObject<Env> {
 			    !Number.isInteger(r.minute))
 				continue;
 			sql.exec("INSERT INTO counts (series, minute, queries, " +
-			    "origin_queries, connections) VALUES (?, ?, ?, ?, ?) " +
+			    "early_data, origin_queries, connections) " +
+			    "VALUES (?, ?, ?, ?, ?, ?) " +
 			    "ON CONFLICT (series, minute) DO UPDATE SET " +
 			    "queries = queries + excluded.queries, " +
+			    "early_data = early_data + excluded.early_data, " +
 			    "origin_queries = origin_queries + excluded.origin_queries, " +
 			    "connections = connections + excluded.connections",
-			    r.series, r.minute, r.queries | 0, r.originQueries | 0,
+			    r.series, r.minute, r.queries | 0, r.earlyData | 0,
+			    r.originQueries | 0,
 			    r.connections | 0);
 		}
 		const now = Math.floor(Date.now() / 60_000);
@@ -196,12 +214,14 @@ export class History extends DurableObject<Env> {
 		    lookaside).slice(0, 4);
 		const marks = [...las, origin].map(() => "?").join(", ");
 		const rows = this.ctx.storage.sql.exec<{ series: string;
-		    minute: number; queries: number; origin_queries: number;
-		    connections: number }>("SELECT series, minute, queries, " +
+		    minute: number; queries: number; early_data: number;
+		    origin_queries: number; connections: number }>(
+		    "SELECT series, minute, queries, early_data, " +
 		    "origin_queries, connections FROM counts WHERE series IN " +
 		    `(${marks}) AND minute > ?`, ...las, origin,
 		    now - HISTORY_DAYS * 1440).toArray().map((r) => ({
 		    series: r.series, minute: r.minute, queries: r.queries,
+		    earlyData: r.early_data,
 		    originQueries: r.origin_queries, connections: r.connections }));
 		return view(rows, las, origin, now);
 	}

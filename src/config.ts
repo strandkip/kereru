@@ -64,7 +64,29 @@ export interface Lookaside {
 	experiments: Experiment[];
 	/* Leave the origin's addresses off the pages, for a hidden origin. */
 	hideAddresses: boolean;
+	/*
+	 * Where to create the origin's Durable Objects (its pool objects
+	 * and connection limiter), near the origin; absent for wherever
+	 * the first request for each happens to come from.
+	 */
+	locationHint?: LocationHint;
 }
+
+/* Cloudflare's Durable Object location hints, December 2026. */
+export const LOCATION_HINTS = ["wnam", "enam", "sam", "weur", "eeur",
+    "apac", "apac-ne", "apac-se", "oc", "afr", "me"] as const;
+export type LocationHint = typeof LOCATION_HINTS[number];
+
+/*
+ * The origin's objects. With a hint, the names carry it: a hint only
+ * places an object when it is first made, so objects made before the
+ * hint was set are left behind rather than reused where they are.
+ */
+export const poolName = (la: Lookaside, address: Address, shard: number) =>
+    `pool:${la.locationHint === undefined ? "" : la.locationHint + ":"}` +
+    `${address.address}:${address.port}:${shard}`;
+export const limiterName = (origin: string, hint?: LocationHint) =>
+    hint === undefined ? origin : `${hint}:${origin}`;
 
 /*
  * post-only and get-only: the other method gets 405, to see what
@@ -265,6 +287,11 @@ export function parseConfig(v: unknown): Config {
 					throw new ConfigError(`${where}: a different ` +
 					    `connectionsPerSecond under ${other.host}; ` +
 					    "one origin, one limit");
+				else if (other.origin === la.origin &&
+				    other.locationHint !== la.locationHint)
+					throw new ConfigError(`${where}: a different ` +
+					    `locationHint under ${other.host}; one origin, ` +
+					    "one place");
 			origins.set(key, la);
 			all.push(la);
 		}
@@ -278,7 +305,12 @@ function parseOrigin(v: unknown, host: string, key: string,
 	if (!isObject(v))
 		throw new ConfigError(`${where}: must be an object`);
 	onlyKeys(v, ["addresses", "requireValidation", "connectionsPerSecond",
-	    "pool", "hideAddresses"], where);
+	    "pool", "hideAddresses", "locationHint"], where);
+	const hint = v.locationHint;
+	if (hint !== undefined &&
+	    !(LOCATION_HINTS as readonly unknown[]).includes(hint))
+		throw new ConfigError(`${where}: locationHint must be one of ` +
+		    LOCATION_HINTS.join(", "));
 	if (!Array.isArray(v.addresses) || v.addresses.length === 0 ||
 	    !v.addresses.every((x) => typeof x === "string"))
 		throw new ConfigError(`${where}: addresses must be a list of ` +
@@ -299,7 +331,9 @@ function parseOrigin(v: unknown, host: string, key: string,
 	    `${where}: connectionsPerSecond`),
 	    pool: v.pool === undefined ? undefined : parsePool(v.pool, where),
 	    experiments,
-	    hideAddresses: bool(v.hideAddresses, `${where}: hideAddresses`) };
+	    hideAddresses: bool(v.hideAddresses, `${where}: hideAddresses`),
+	    ...(hint === undefined ? {} : { locationHint: hint as LocationHint })
+	    };
 }
 
 function whole(v: unknown, d: number, lo: number, hi: number, what: string):
