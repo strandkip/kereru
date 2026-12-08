@@ -21,7 +21,7 @@
 
 /*
  * The configuration: which lookaside names this Worker answers to, and
- * the origin name server each stands in for. It arrives in the
+ * the origin name servers each stands in for, each with its own path. It arrives in the
  * KERERU_CONFIG variable, set in the dashboard so that origin addresses
  * stay out of the repository: as text (a secret, or a text variable),
  * or as an object already parsed (a JSON variable). It is checked
@@ -44,17 +44,23 @@ export interface Address {
 	port: number;
 }
 
+/*
+ * One origin under one lookaside name: what a DoH URL names. The same
+ * origin may be under several names.
+ */
 export interface Lookaside {
 	host: string;		/* lowercase, no final dot */
 	origin: string;		/* canonical, with its final dot */
+	key: string;		/* the origin as the path has it: lowercase,
+				   no final dot */
 	addresses: Address[];
-	dohpath: string;
+	dohpath: string;	/* /KEY/dns-query{?dns} */
 	requireValidation: boolean;
 	/* New TCP connections a second to the origin, service-wide. */
 	connectionsPerSecond: number;
 	/* Option B: pipelined sessions in pool objects; absent for A. */
 	pool?: PoolConfig;
-	/* The DoH experiments switched on (design, "DoH experiments"). */
+	/* The host's DoH experiments (design, "DoH experiments"). */
 	experiments: Experiment[];
 	/* Leave the origin's addresses off the pages, for a hidden origin. */
 	hideAddresses: boolean;
@@ -74,15 +80,28 @@ export interface PoolConfig {
 	perSession: number;	/* queries in flight per session */
 }
 
+/* A lookaside name, and the origins it stands in for, by key. */
+export interface Host {
+	host: string;
+	experiments: Experiment[];
+	origins: Map<string, Lookaside>;
+}
+
 export interface Config {
 	resolver: string;
-	lookaside: Map<string, Lookaside>;
+	lookaside: Map<string, Host>;
 	contact: string;
 }
 
 export const DEFAULT_RESOLVER = "https://cloudflare-dns.com/dns-query";
-export const DEFAULT_DOHPATH = "/dns-query{?dns}";
-export const DOH_PATH = "/dns-query";
+/*
+ * Every DoH URL names its origin, so that a lookaside name may stand
+ * in for more than one without any doubt about which a query is for.
+ */
+export const DOH_SUFFIX = "/dns-query";
+export const dohPath = (key: string) => `/${key}${DOH_SUFFIX}`;
+/* Within the Worker's subrequest limit, for the front page. */
+export const MAX_ORIGINS = 8;
 export const DEFAULT_CONNECTIONS_PER_SECOND = 100;
 
 function ipv4(s: string): Uint8Array | undefined {
@@ -210,7 +229,8 @@ export function parseConfig(v: unknown): Config {
 	if (!isObject(j.lookaside) || Object.keys(j.lookaside).length === 0)
 		throw new ConfigError("lookaside must be an object naming at " +
 		    "least one host");
-	const lookaside = new Map<string, Lookaside>();
+	const lookaside = new Map<string, Host>();
+	const all: Lookaside[] = [];
 	for (const [h, v] of Object.entries(j.lookaside)) {
 		const host = h.toLowerCase().replace(/\.$/, "");
 		if (!HOST.test(host))
@@ -219,51 +239,67 @@ export function parseConfig(v: unknown): Config {
 			throw new ConfigError(`${h}: listed twice`);
 		if (!isObject(v))
 			throw new ConfigError(`${h}: must be an object`);
-		onlyKeys(v, ["origin", "addresses", "dohpath",
-		    "requireValidation", "connectionsPerSecond", "pool",
-		    "experiments", "hideAddresses"], h);
-		if (typeof v.origin !== "string" ||
-		    !HOST.test(v.origin.toLowerCase().replace(/\.$/, "")))
-			throw new ConfigError(`${h}: origin must be a host name`);
-		if (!Array.isArray(v.addresses) || v.addresses.length === 0 ||
-		    !v.addresses.every((x) => typeof x === "string"))
-			throw new ConfigError(`${h}: addresses must be a list of ` +
-			    "addresses");
-		const addresses = (v.addresses as string[]).map((a) => {
-			try {
-				return parseAddress(a);
-			} catch (e) {
-				throw new ConfigError(`${h}: ${(e as Error).message}`);
-			}
-		});
-		const dohpath = v.dohpath ?? DEFAULT_DOHPATH;
-		if (dohpath !== DEFAULT_DOHPATH)
-			throw new ConfigError(`${h}: dohpath must be ` +
-			    `${DEFAULT_DOHPATH} (no other is served yet)`);
-		const rv = v.requireValidation ?? false;
-		if (typeof rv !== "boolean")
-			throw new ConfigError(`${h}: requireValidation must be ` +
-			    "true or false");
-		const cps = v.connectionsPerSecond ??
-		    DEFAULT_CONNECTIONS_PER_SECOND;
-		if (typeof cps !== "number" || !Number.isInteger(cps) || cps < 1 ||
-		    cps > 100000)
-			throw new ConfigError(`${h}: connectionsPerSecond must be a ` +
-			    "whole number from 1 to 100000");
-		const origin = canonicalName(v.origin);
-		for (const other of lookaside.values())
-			if (other.origin === origin &&
-			    other.connectionsPerSecond !== cps)
-				throw new ConfigError(`${h}: ${origin} has a different ` +
-				    `connectionsPerSecond under ${other.host}; one ` +
-				    "origin, one limit");
-		lookaside.set(host, { host, origin, addresses, dohpath,
-		    requireValidation: rv, connectionsPerSecond: cps,
-		    pool: v.pool === undefined ? undefined : parsePool(v.pool, h),
-		    experiments: parseExperiments(v.experiments ?? [], h),
-		    hideAddresses: bool(v.hideAddresses, `${h}: hideAddresses`) });
+		if ("origin" in v || "addresses" in v)
+			throw new ConfigError(`${h}: origins now go under ` +
+			    "\"origins\", each with its own settings");
+		onlyKeys(v, ["origins", "experiments"], h);
+		const experiments = parseExperiments(v.experiments ?? [], h);
+		if (!isObject(v.origins) || Object.keys(v.origins).length === 0)
+			throw new ConfigError(`${h}: origins must be an object ` +
+			    "naming at least one origin");
+		if (Object.keys(v.origins).length > MAX_ORIGINS)
+			throw new ConfigError(`${h}: at most ${MAX_ORIGINS} origins`);
+		const origins = new Map<string, Lookaside>();
+		for (const [o, ov] of Object.entries(v.origins)) {
+			const key = o.toLowerCase().replace(/\.$/, "");
+			const where = `${h}: ${o}`;
+			if (!HOST.test(key))
+				throw new ConfigError(`${where}: not a host name`);
+			if (origins.has(key))
+				throw new ConfigError(`${where}: listed twice`);
+			const la = parseOrigin(ov, host, key, experiments, where);
+			for (const other of all)
+				if (other.origin === la.origin &&
+				    other.connectionsPerSecond !==
+				    la.connectionsPerSecond)
+					throw new ConfigError(`${where}: a different ` +
+					    `connectionsPerSecond under ${other.host}; ` +
+					    "one origin, one limit");
+			origins.set(key, la);
+			all.push(la);
+		}
+		lookaside.set(host, { host, experiments, origins });
 	}
 	return { resolver, lookaside, contact: j.contact };
+}
+
+function parseOrigin(v: unknown, host: string, key: string,
+    experiments: Experiment[], where: string): Lookaside {
+	if (!isObject(v))
+		throw new ConfigError(`${where}: must be an object`);
+	onlyKeys(v, ["addresses", "requireValidation", "connectionsPerSecond",
+	    "pool", "hideAddresses"], where);
+	if (!Array.isArray(v.addresses) || v.addresses.length === 0 ||
+	    !v.addresses.every((x) => typeof x === "string"))
+		throw new ConfigError(`${where}: addresses must be a list of ` +
+		    "addresses");
+	const addresses = (v.addresses as string[]).map((a) => {
+		try {
+			return parseAddress(a);
+		} catch (e) {
+			throw new ConfigError(`${where}: ${(e as Error).message}`);
+		}
+	});
+	return { host, origin: canonicalName(key), key, addresses,
+	    dohpath: dohPath(key) + "{?dns}",
+	    requireValidation: bool(v.requireValidation,
+	    `${where}: requireValidation`),
+	    connectionsPerSecond: whole(v.connectionsPerSecond,
+	    DEFAULT_CONNECTIONS_PER_SECOND, 1, 100000,
+	    `${where}: connectionsPerSecond`),
+	    pool: v.pool === undefined ? undefined : parsePool(v.pool, where),
+	    experiments,
+	    hideAddresses: bool(v.hideAddresses, `${where}: hideAddresses`) };
 }
 
 function whole(v: unknown, d: number, lo: number, hi: number, what: string):

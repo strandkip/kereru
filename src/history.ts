@@ -21,7 +21,7 @@
 
 /*
  * Counts over time, for the front page: per minute, for each lookaside
- * name, the DoH queries it took; for each origin, the queries sent to
+ * name and origin, the DoH queries it took; for each origin, the queries sent to
  * it and the TCP connections they went over. Totals only: never a
  * client's address, never a name asked about (Joe, 7 December 2026).
  * The History object (counter.ts) keeps them for a week; this file
@@ -42,11 +42,12 @@ export interface Counts {
 }
 
 export interface Row extends Counts {
-	series: string;		/* "lookaside:HOST" or "origin:NAME" */
+	series: string;		/* "lookaside:HOST/KEY" or "origin:NAME" */
 	minute: number;		/* minutes since the epoch */
 }
 
-export const lookasideSeries = (host: string) => `lookaside:${host}`;
+export const lookasideSeries = (host: string, key: string) =>
+    `lookaside:${host}/${key}`;
 export const originSeries = (origin: string) => `origin:${origin}`;
 
 const zero = (): Counts => ({ queries: 0, originQueries: 0,

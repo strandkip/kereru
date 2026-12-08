@@ -21,8 +21,8 @@
 
 /*
  * Consent (design, "Consent: the origin must name us"): a lookaside
- * answers for its origin only while the SVCB RRset at _dns.<origin>
- * names it. The answer is looked up through a validating resolver over
+ * answers for an origin only while the SVCB RRset at _dns.<origin>
+ * names it, with that origin's dohpath. The answer is looked up through a validating resolver over
  * DoH and kept for the RRset's TTL, between CONSENT_MIN_S and
  * CONSENT_MAX_S; a lookup that fails counts as no consent and is tried
  * again after CONSENT_RETRY_S.
@@ -53,14 +53,15 @@ export class ConsentCache {
 	private entries = new Map<string, Entry>();
 	private settled = new Map<string, Verdict>();
 
-	/* The last verdict reached for a host, for the page. */
-	last(host: string): Verdict | undefined {
-		return this.settled.get(host);
+	/* The last verdict reached for an origin, for the page. */
+	last(la: Lookaside): Verdict | undefined {
+		return this.settled.get(cacheKey(la));
 	}
 
 	check(t: Transport, cfg: Config, la: Lookaside): Promise<Verdict> {
 		const now = t.now();
-		const e = this.entries.get(la.host);
+		const k = cacheKey(la);
+		const e = this.entries.get(k);
 		if (e !== undefined && now < e.until)
 			return e.verdict;
 		const entry: Entry = {
@@ -68,14 +69,16 @@ export class ConsentCache {
 			until: Infinity,
 			verdict: lookup(t, cfg, la).then(([v, ttl]) => {
 				entry.until = t.now() + ttl * 1000;
-				this.settled.set(la.host, v);
+				this.settled.set(k, v);
 				return v;
 			}),
 		};
-		this.entries.set(la.host, entry);
+		this.entries.set(k, entry);
 		return entry.verdict;
 	}
 }
+
+const cacheKey = (la: Lookaside) => `${la.host}/${la.key}`;
 
 async function lookup(t: Transport, cfg: Config, la: Lookaside):
     Promise<[Verdict, number]> {

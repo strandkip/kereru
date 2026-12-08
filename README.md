@@ -27,7 +27,7 @@ people's messages.
 - It answers only while the origin's operator publishes an SVCB record
   naming it, such as
 
-      _dns.ns1.example.org. 3600 IN SVCB 1 doh.example.net. alpn=h2,h3 dohpath=/dns-query{?dns}
+      _dns.ns1.example.org. 3600 IN SVCB 1 doh.example.net. alpn=h2,h3 dohpath=/ns1.example.org/dns-query{?dns}
 
   checked through a validating resolver and believed for the record's
   TTL, between a minute and an hour. Without one, every query gets
@@ -40,8 +40,11 @@ people's messages.
   `/` and `/llms.txt`, including the lookaside's configuration (its
   origin's addresses too, unless the configuration hides them).
 
-One Worker can carry many lookaside names, each a custom domain
-standing in for its own origin. The design, and why, is in
+Every DoH URL names its origin in the path,
+`https://doh.example.net/ns1.example.org/dns-query`, so one lookaside
+name can stand in for several origins with no doubt about which a
+query is for; there is no bare `/dns-query`. One Worker can carry many
+lookaside names, each a custom domain. The design, and why, is in
 [docs/decisions/0002-design.md](docs/decisions/0002-design.md).
 
 ## Limits

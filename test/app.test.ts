@@ -26,17 +26,21 @@ import { type Env, type PoolCall, type PoolResult, State, fromBase64url,
 import { Window } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
 import { type Row, view } from "../src/history.ts";
+import { parseConfig } from "../src/config.ts";
 import { O_COOKIE, O_EDE, O_PADDING, layout, options, setId } from
     "../src/msg.ts";
 import { FakeNet, alpn, dohpath, hex, msg, opt, reply, rr, svcb } from
     "./helpers.ts";
 
 const HOST = "doh.example.net";
+/* The one origin's DoH path, and its template as the record has it. */
+const DOH = "/ns1.example.org/dns-query";
+const DOHPATH = DOH + "{?dns}";
 const CONFIG = JSON.stringify({
 	lookaside: {
-		[HOST]: { origin: "ns1.example.org",
+		[HOST]: { origins: { "ns1.example.org": {
 		    addresses: ["192.0.2.53", "198.51.100.53", "203.0.113.53"],
-		    connectionsPerSecond: 3 },
+		    connectionsPerSecond: 3 } } },
 	},
 	contact: "hostmaster@example.org",
 });
@@ -48,7 +52,7 @@ function consent(q: Uint8Array, o: { target?: string; alpn?: string[];
 	const r = reply(q, { answer: [rr({ owner: [0xc0, 12], type: 64,
 	    ttl: o.ttl ?? 600, rdata: svcb(1, o.target ?? HOST,
 	    [alpn(...(o.alpn ?? ["h2", "h3"])),
-	    dohpath(o.path ?? "/dns-query{?dns}")]) })] }, o.rcode ?? 0);
+	    dohpath(o.path ?? DOHPATH)]) })] }, o.rcode ?? 0);
 	r[2] &= ~0x04;		/* not authoritative: a resolver */
 	if (o.ad)
 		r[3] |= 0x20;
@@ -62,7 +66,7 @@ function setup(o: { config?: string; resolver?: FakeNet["resolver"];
 	const env: Env = { KERERU_CONFIG: o.config ?? CONFIG, ...o.env };
 	const st = new State();
 	const post = async (body: Uint8Array, host = HOST) => handleRequest(
-	    new Request(`https://${host}/dns-query`, { method: "POST",
+	    new Request(`https://${host}${DOH}`, { method: "POST",
 	    headers: { "content-type": "application/dns-message" }, body }),
 	    env, net, st);
 	const get = (path: string, init: RequestInit = {}, host = HOST) =>
@@ -112,7 +116,7 @@ test("a query is forwarded and answered, hop-by-hop options handled", async () =
 test("GET with base64url works the same", async () => {
 	const { get, net } = setup();
 	const q = msg({ id: 0xabcd });
-	const r = await get(`/dns-query?dns=${b64url(q)}`);
+	const r = await get(`${DOH}?dns=${b64url(q)}`);
 	assert.equal(r.status, 200);
 	const a = await body(r);
 	assert.equal(hex(a.subarray(0, 2)), "abcd");
@@ -200,7 +204,7 @@ test("without consent, everything is REFUSED and nothing forwarded", async () =>
 		["AliasMode", (q) => {
 			const r = consent(q);
 			const rd = svcb(1, HOST, [alpn("h2", "h3"),
-			    dohpath("/dns-query{?dns}")]);
+			    dohpath(DOHPATH)]);
 			r[r.length - rd.length + 1] = 0;	/* priority 0 */
 			return r;
 		}],
@@ -208,7 +212,7 @@ test("without consent, everything is REFUSED and nothing forwarded", async () =>
 			const r = reply(q, { answer: [rr({ owner: [4, 95, 100,
 			    110, 115, 3, 110, 115, 50, 0], type: 64,
 			    rdata: svcb(1, HOST, [alpn("h2"),
-			    dohpath("/dns-query{?dns}")]) })] });
+			    dohpath(DOHPATH)]) })] });
 			return r;
 		}],
 		["NXDOMAIN", (q) => consent(q, { rcode: 3 })],
@@ -238,7 +242,7 @@ test("without consent, everything is REFUSED and nothing forwarded", async () =>
 
 test("requireValidation wants the AD bit", async () => {
 	const cfg = JSON.parse(CONFIG);
-	cfg.lookaside[HOST].requireValidation = true;
+	cfg.lookaside[HOST].origins["ns1.example.org"].requireValidation = true;
 	const no = setup({ config: JSON.stringify(cfg) });
 	const a = await body(await no.post(msg({ additional: [opt([])] })));
 	assert.equal(a[3] & 0x0f, 5);
@@ -282,10 +286,10 @@ test("consent is cached for the TTL, between a minute and an hour", async () => 
 
 test("HTTP errors: methods, types, sizes, hosts", async () => {
 	const { get, post } = setup();
-	assert.equal((await get("/dns-query")).status, 400);
-	assert.equal((await get("/dns-query?dns=!!")).status, 400);
-	assert.equal((await get("/dns-query", { method: "PUT" })).status, 405);
-	assert.equal((await get("/dns-query", { method: "POST",
+	assert.equal((await get(DOH)).status, 400);
+	assert.equal((await get(`${DOH}?dns=!!`)).status, 400);
+	assert.equal((await get(DOH, { method: "PUT" })).status, 405);
+	assert.equal((await get(DOH, { method: "POST",
 	    headers: { "content-type": "text/plain" }, body: "x" })).status, 415);
 	assert.equal((await post(new Uint8Array(65536))).status, 413);
 	assert.equal((await post(new Uint8Array(11))).status, 400);
@@ -396,8 +400,9 @@ test("a JSON variable, already an object, works as the text does",
 test("the pages describe the lookaside, its record and its status", async () => {
 	const { get, post } = setup();
 	const t = await (await get("/")).text();
-	assert.match(t, /stands in for the name server ns1\.example\.org\./);
-	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/dns-query\{\?dns\}/);
+	assert.match(t, /stands in for the name server ns1\.example\.org\. Its DoH URL/);
+	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns1\.example\.org\/dns-query\{\?dns\}/);
+	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /not checked yet/);
 	assert.match(t, /github\.com\/strandkip\/kereru/);
 	assert.match(t, /hostmaster@example\.org/);
@@ -416,10 +421,10 @@ test("the pages describe the lookaside, its record and its status", async () => 
 });
 
 test("with a pool, queries go through the address's pool object", async () => {
-	const pooled = JSON.stringify({ lookaside: { [HOST]: {
-	    origin: "ns1.example.org", addresses: ["192.0.2.53"],
+	const pooled = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53"],
 	    connectionsPerSecond: 3, pool: { shards: 2, sessions: 3,
-	    perSession: 9 } } }, contact: "hostmaster@example.org" });
+	    perSession: 9 } } } } }, contact: "hostmaster@example.org" });
 	const calls: { name: unknown; address: string; port: number;
 	    q: Uint8Array; o: PoolCall }[] = [];
 	let result = (q: Uint8Array): PoolResult => ({ ok: true,
@@ -515,10 +520,10 @@ test("without a pool in the configuration, the pool objects go unused",
 
 test("experiments: one method only, and no HTTP caching", async () => {
 	const conf = (ex: string[]) => JSON.stringify({ lookaside: { [HOST]: {
-	    origin: "ns1.example.org", addresses: ["192.0.2.53"],
+	    origins: { "ns1.example.org": { addresses: ["192.0.2.53"] } },
 	    experiments: ex } }, contact: "hostmaster@example.org" });
 	const q = msg({});
-	const get = `/dns-query?dns=${b64url(q)}`;
+	const get = `${DOH}?dns=${b64url(q)}`;
 
 	let s = setup({ config: conf(["post-only"]) });
 	let r = await s.get(get);
@@ -535,7 +540,7 @@ test("experiments: one method only, and no HTTP caching", async () => {
 	assert.equal(r.headers.get("allow"), "GET");
 	assert.equal((await s.get(get)).status, 200);
 	/* Other methods get the usual answer. */
-	r = await s.get("/dns-query", { method: "PUT" });
+	r = await s.get(DOH, { method: "PUT" });
 	assert.equal(r.status, 405);
 	assert.equal(r.headers.get("allow"), "GET, POST");
 
@@ -558,20 +563,23 @@ test("the pages show the lookaside's configuration, addresses unless " +
 	let t = await (await s.get("/llms.txt")).text();
 	const i = t.indexOf("{", t.indexOf("## Configuration"));
 	const shown = JSON.parse(t.slice(i, t.indexOf("\n}\n", i) + 2));
-	assert.deepEqual(shown, { "doh.example.net": {
-	    origin: "ns1.example.org.",
+	assert.deepEqual(shown, {
+	    resolver: "https://cloudflare-dns.com/dns-query",
+	    lookaside: { "doh.example.net": { origins: { "ns1.example.org": {
 	    addresses: ["192.0.2.53:53", "198.51.100.53:53", "203.0.113.53:53"],
-	    dohpath: "/dns-query{?dns}", requireValidation: false,
-	    connectionsPerSecond: 3, experiments: [],
-	    resolver: "https://cloudflare-dns.com/dns-query" } });
+	    requireValidation: false, connectionsPerSecond: 3 } },
+	    experiments: [] } } });
+	/* What the page shows is a configuration that parses. */
+	assert.doesNotThrow(() => parseConfig({ ...shown,
+	    contact: "hostmaster@example.org" }));
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
-	assert.match(h, /<pre>\{\n  &quot;doh\.example\.net&quot;/);
+	assert.match(h, /<pre>\{\n  &quot;resolver&quot;/);
 
-	const hidden = JSON.stringify({ lookaside: { [HOST]: {
-	    origin: "ns1.example.org", addresses: ["192.0.2.53",
+	const hidden = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53",
 	    "[2001:db8::53]:5353"], hideAddresses: true,
-	    pool: { shards: 1, sessions: 2, perSession: 4 } } },
+	    pool: { shards: 1, sessions: 2, perSession: 4 } } } } },
 	    contact: "hostmaster@example.org" });
 	s = setup({ config: hidden, env: { POOLS: { idFromName: (n: string) => n,
 	    get: () => ({ query: async () => ({ ok: false, kind: "origin",
@@ -606,14 +614,14 @@ test("counts go to History in batches, after the response", async () => {
 	const s = setup({ env: { HISTORY } });
 	const clock = () => s.net.clock;
 	const post = (q: Uint8Array) => handleRequest(new Request(
-	    `https://${HOST}/dns-query`, { method: "POST", headers: {
+	    `https://${HOST}${DOH}`, { method: "POST", headers: {
 	    "content-type": "application/dns-message" }, body: q }), s.env,
 	    s.net, s.st, (p) => waits.push(p));
 	assert.equal((await post(msg({}))).status, 200);
 	await Promise.all(waits);
 	const minute = Math.floor(s.net.clock / 60_000);
 	assert.deepEqual(stored, [
-		{ series: "lookaside:doh.example.net", minute, queries: 1,
+		{ series: "lookaside:doh.example.net/ns1.example.org", minute, queries: 1,
 		    originQueries: 0, connections: 0 },
 		{ series: "origin:ns1.example.org.", minute, queries: 0,
 		    originQueries: 1, connections: 1 },
@@ -636,7 +644,7 @@ test("counts go to History in batches, after the response", async () => {
 	const sum = (series: string, k: "queries" | "connections") =>
 	    stored.filter((r) => r.series === series).reduce((n, r) => n + r[k],
 	    0);
-	assert.equal(sum("lookaside:doh.example.net", "queries"), 5);
+	assert.equal(sum("lookaside:doh.example.net/ns1.example.org", "queries"), 5);
 	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
 	/* The pages show the activity. */
 	const t = await (await s.get("/llms.txt")).text();
@@ -654,4 +662,105 @@ test("without History, the page says there are no counts", async () => {
 	const s = setup();
 	assert.match(await (await s.get("/llms.txt")).text(),
 	    /No counts over time are available just now\./);
+});
+
+test("every DoH URL names its origin; a bare one gets a hint", async () => {
+	const { get, post, net } = setup();
+	const q = msg({});
+	for (const path of ["/dns-query", "/ns2.example.org/dns-query",
+	    "/x/ns1.example.org/dns-query", "//dns-query"]) {
+		const r = await get(`${path}?dns=${b64url(q)}`);
+		assert.equal(r.status, 404, path);
+		assert.match(await r.text(), /DoH URLs here name the origin: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
+	}
+	assert.equal(net.sent.length, 0);
+	assert.equal(net.dohSent.length, 0);
+	/* The origin's name is matched as host names are. */
+	for (const path of ["/NS1.Example.ORG/dns-query",
+	    "/ns1.example.org./dns-query"])
+		assert.equal((await get(`${path}?dns=${b64url(q)}`)).status, 200,
+		    path);
+	/* Not a lookaside name: 421, whatever the path. */
+	assert.equal((await get(`/dns-query?dns=${b64url(q)}`, {},
+	    "other.example.net")).status, 421);
+	assert.equal((await post(q, "other.example.net")).status, 421);
+});
+
+test("one name, two origins: each its own addresses, consent and counts",
+    async () => {
+	const config = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53"] },
+	    "ns2.example.com": { addresses: ["198.51.100.54"] } } } },
+	    contact: "hostmaster@example.org" });
+	/* Only ns2's operator has published a record naming HOST. */
+	let ns1ok = false;
+	const resolver = (q: Uint8Array) => hex(q).includes(hex(
+	    Uint8Array.from([3, ...Array.from("ns2", (c) => c.charCodeAt(0))]))) ?
+	    consent(q, { path: "/ns2.example.com/dns-query{?dns}" }) :
+	    ns1ok ? consent(q) : reply(q);
+	const stored: Row[] = [];
+	const waits: Promise<unknown>[] = [];
+	const HISTORY: Env["HISTORY"] = {
+		idFromName: (n: string) => n,
+		get: () => ({
+			add: async (rows: Row[]) => { stored.push(...rows); },
+			view: async (la: string, or: string) =>
+			    view(stored, la, or, Math.floor(s.net.clock / 60_000)),
+		}),
+	};
+	const s = setup({ config, resolver, env: { HISTORY } });
+	const post = (path: string) => handleRequest(new Request(
+	    `https://${HOST}${path}`, { method: "POST", headers: {
+	    "content-type": "application/dns-message" }, body: msg({}) }),
+	    s.env, s.net, s.st, (p) => waits.push(p));
+	let r = await body(await post("/ns1.example.org/dns-query"));
+	assert.equal(r[3] & 0x0f, 5);
+	assert.equal(s.net.sent.length, 0);
+	r = await body(await post("/ns2.example.com/dns-query"));
+	assert.equal(r[3] & 0x0f, 0);
+	assert.deepEqual(s.net.sent.map((x) => x.address), ["198.51.100.54"]);
+	/* ns1's refusal is cached apart from ns2's consent. */
+	ns1ok = true;
+	s.net.clock += 3_600_000;
+	r = await body(await post("/ns1.example.org/dns-query"));
+	assert.equal(r[3] & 0x0f, 0);
+	assert.deepEqual(s.net.sent.map((x) => x.address), ["198.51.100.54",
+	    "192.0.2.53"]);
+	await Promise.all(waits);
+	const series = [...new Set(stored.map((x) => x.series))].sort();
+	assert.deepEqual(series, ["lookaside:doh.example.net/ns1.example.org",
+	    "lookaside:doh.example.net/ns2.example.com",
+	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
+	const t = await (await s.get("/llms.txt")).text();
+	assert.match(t, /stands in for 2 name servers: ns1\.example\.org, ns2\.example\.com\./);
+	assert.match(t, /## Origin ns1\.example\.org\n/);
+	assert.match(t, /## Origin ns2\.example\.com\n/);
+	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
+	assert.equal(t.match(/That record is found/g)?.length, 2);
+	assert.deepEqual(t.match(/In the last day: \d+ queries taken; \d+ sent/g),
+	    ["In the last day: 2 queries taken; 1 sent",
+	    "In the last day: 1 queries taken; 1 sent"]);
+	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
+	    .text();
+	assert.equal(h.match(/<svg viewBox/g)?.length, 4);
+});
+
+test("the front page asks at most 24 pool objects, over all origins",
+    async () => {
+	const pool = { shards: 16 };
+	const config = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53"], pool },
+	    "ns2.example.com": { addresses: ["198.51.100.54"], pool } } } },
+	    contact: "hostmaster@example.org" });
+	let asked = 0;
+	const s = setup({ config, env: { POOLS: { idFromName: (n: string) => n,
+	    get: () => ({ query: async () => ({ ok: false, kind: "origin",
+	    why: "x" }) as PoolResult, stats: async () => {
+		asked++;
+		return undefined;
+	    } }) } } });
+	const t = await (await s.get("/llms.txt")).text();
+	assert.equal(asked, 24);
+	assert.match(t, /198\.51\.100\.54:53:7: no queries yet/);
+	assert.doesNotMatch(t, /198\.51\.100\.54:53:8:/);
 });
