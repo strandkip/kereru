@@ -623,7 +623,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
 
 	const hidden = JSON.stringify({ lookaside: { [HOST]: { origins: {
 	    "ns1.example.org": { addresses: ["192.0.2.53",
-	    "[2001:db8::53]:5353"], hideAddresses: true,
+	    "[2001:db8::53]:5353"], hideAddresses: true, locationHint: "weur",
 	    pool: { shards: 1, sessions: 2, perSession: 4 } } } } },
 	    contact: "hostmaster@example.org" });
 	s = setup({ config: hidden, env: { POOLS: { idFromName: (n: string) => n,
@@ -633,6 +633,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
 	assert.match(t, /"addresses": "\(not shown\)"/);
 	assert.match(t, /\| unknown \| ns1\.example\.org \(addresses not shown\) \|/);
 	assert.match(t, /"pool": \{\n\s+"shards": 1/);
+	assert.match(t, /"locationHint": "weur"/);
 	assert.match(t, /address 1, shard 0: no queries yet/);
 	assert.match(t, /address 2, shard 0: no queries yet/);
 	assert.doesNotMatch(t, /192\.0\.2\.53|2001:db8/);

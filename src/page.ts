@@ -73,6 +73,8 @@ export function configJson(a: About): string | undefined {
 		};
 		if (la.pool !== undefined)
 			o.pool = la.pool;
+		if (la.locationHint !== undefined)
+			o.locationHint = la.locationHint;
 		origins[la.key] = o;
 	}
 	const out: Record<string, unknown> = {};
