@@ -27,7 +27,8 @@
 import type { Host, Lookaside } from "./config.ts";
 import type { Verdict } from "./consent.ts";
 import type { PoolStats } from "./pool.ts";
-import { type View, viewCharts, viewText } from "./history.ts";
+import { type View, mergeViews, viewCharts, viewText } from
+    "./history.ts";
 import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
@@ -139,8 +140,10 @@ function status(v: Verdict | undefined): string {
 
 /*
  * One section of the page; a table comes first, then the charts, in
- * the HTML, then the paragraphs. A section with an id can be linked
- * to; a table row with a link links its link column there.
+ * the HTML, then the paragraphs, or the charts last if chartsLast. A
+ * section with an id can be linked to; a table row with a link links
+ * its link column there. A collapsed section is a <details> element,
+ * closed until clicked: no script. level 3 is a subsection.
  */
 interface Section {
 	heading: string;
@@ -148,6 +151,9 @@ interface Section {
 	id?: string;
 	table?: Table;
 	charts?: View;
+	chartsLast?: boolean;
+	collapsed?: boolean;
+	level?: 2 | 3;
 }
 
 interface Table {
@@ -174,6 +180,9 @@ function originServer(la: Lookaside): string {
 
 /* What anyone who does not scroll should see: the service, live. */
 function serverStatus(a: About): Section {
+	/* All origins together, from those whose counts came back. */
+	const all = mergeViews((a.origins ?? []).flatMap((o) =>
+	    o.history === undefined ? [] : [o.history]));
 	return { heading: "Server Status", table: { linkColumn: 2,
 	    head: ["DoH URL template", "Origin Consent", "Origin server"],
 	    rows: (a.origins ?? []).map((o) => ({ link: anchor(o.lookaside),
@@ -187,12 +196,16 @@ function serverStatus(a: About): Section {
 		"origin gets REFUSED, with Extended DNS Error 18 (Prohibited) " +
 		"saying what is missing. More information about queries to each " +
 		"origin server can be found in the sections below.",
-	] };
+		...(all === undefined ? [] : viewText(all).slice(0, all.totals.length)
+		    .map((l) => l.replace(/ sent to the origin /,
+		    " sent to origins "))),
+	], charts: all, chartsLast: true };
 }
 
 function originSection(o: OriginAbout): Section {
 	const la = o.lookaside;
-	return { heading: `Origin ${la.key}`, id: anchor(la),
+	return { heading: `Origin server ${la.key}`, id: anchor(la), level: 3,
+	    collapsed: true,
 	    charts: o.history, paras: [
 		`DoH URL template: https://${la.host}${la.dohpath}`,
 		"The record that gives consent:",
@@ -247,11 +260,13 @@ function sections(a: About): Section[] {
 		    `${a.host} is not a lookaside name, so DoH queries sent here ` +
 		    "get 421 Misdirected Request."] }, ...tail(a)];
 	const out: Section[] = [serverStatus(a), what,
-	    ...(a.origins ?? []).map(originSection)];
-	out.push({ heading: "Worker Configuration", paras: [
+	    { heading: "More Information", paras: [] },
+	    { heading: "Server Configuration", level: 3, collapsed: true,
+	    paras: [
 		"As this server read it, with defaults filled in:",
 		configJson(a) ?? "",
-	] });
+	    ] },
+	    ...(a.origins ?? []).map(originSection)];
 	if (h.experiments.length > 0)
 		out.push({ heading: "Experiments", paras: [
 			"Switched on for this lookaside: " +
@@ -289,8 +304,8 @@ const title = (a: About) => `kereru running as ${a.host}`;
 
 export function aboutText(a: About): string {
 	const lines = [`# ${title(a)}`, "", `kereru ${VERSION}`, ""];
-	for (const { heading, paras, table } of sections(a)) {
-		lines.push(`## ${heading}`, "");
+	for (const { heading, paras, table, level } of sections(a)) {
+		lines.push(`${"#".repeat(level ?? 2)} ${heading}`, "");
 		if (table !== undefined)
 			lines.push(...textTable(table), "");
 		for (const p of paras)
@@ -328,14 +343,24 @@ const links = (s: string) => s.replace(
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-export function aboutHtml(a: About): string {
-	const body = sections(a).map((s) => (s.id === undefined ? "<h2>" :
-	    `<h2 id="${esc(s.id)}">`) + `${esc(s.heading)}</h2>\n` +
-	    (s.table !== undefined ? htmlTable(s.table) : "") +
-	    (s.charts !== undefined ? viewCharts(s.charts) + "\n" : "") +
+function sectionHtml(s: Section): string {
+	const h = `h${s.level ?? 2}`;
+	const id = s.id === undefined ? "" : ` id="${esc(s.id)}"`;
+	const heading = `<${h}>${esc(s.heading)}</${h}>`;
+	const charts = s.charts !== undefined ? viewCharts(s.charts) + "\n" : "";
+	const inner = (s.table !== undefined ? htmlTable(s.table) : "") +
+	    (s.chartsLast ? "" : charts) +
 	    s.paras.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ||
 	    p.startsWith("{") || p.startsWith("Hour ending") ?
-	    `<pre>${esc(p)}</pre>` : `<p>${links(esc(p))}</p>`).join("\n")).join("\n");
+	    `<pre>${esc(p)}</pre>` : `<p>${links(esc(p))}</p>`).join("\n") +
+	    (s.chartsLast ? "\n" + charts : "");
+	return s.collapsed ? `<details${id}>\n<summary>${heading}</summary>\n` +
+	    `${inner}\n</details>` : `${heading.replace(`<${h}>`,
+	    `<${h}${id}>`)}\n${inner}`;
+}
+
+export function aboutHtml(a: About): string {
+	const body = sections(a).map(sectionHtml).join("\n");
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -357,6 +382,9 @@ figcaption { font-size: 0.85rem; opacity: 0.8; }
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem;
   border-bottom: 1px solid #8884; overflow-wrap: anywhere; }
+details { margin: 0.5rem 0; }
+summary { cursor: pointer; }
+summary h2, summary h3 { display: inline; }
 footer { margin-top: 2rem; font-size: 0.85rem; opacity: 0.7; }
 </style>
 </head>
