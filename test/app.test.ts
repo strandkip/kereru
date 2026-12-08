@@ -430,14 +430,21 @@ test("the reason a configuration is refused masks addresses", () => {
 test("the pages describe the lookaside, its record and its status", async () => {
 	const { get, post } = setup();
 	const t = await (await get("/")).text();
-	assert.match(t, /stands in for the name server ns1\.example\.org\. Its DoH URL/);
+	/* Server Status comes first, with a row for the origin. */
+	assert.match(t, /^# kereru running as doh\.example\.net\n\nkereru [0-9.]+\n\n## Server Status\n\n\| DoH URL template \| Origin Consent \| Origin server \|\n\| --- \| --- \| --- \|\n\| https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\} \| unknown \| ns1\.example\.org \(192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\) \|\n/);
+	assert.match(t, /\ndoh\.example\.net receives queries over DoH and proxies them to the nameservers above over TCP\. Origin Consent is whether an SVCB record naming doh\.example\.net was found at the last check: unknown until the first query for it\. Without it, every query for that origin gets REFUSED, with Extended DNS Error 18 \(Prohibited\) saying what is missing\. More information about queries to each origin server can be found in the sections below\.\n/);
 	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /not checked yet/);
 	assert.match(t, /github\.com\/strandkip\/kereru/);
+	assert.match(t, /\n## Software\n/);
+	assert.match(t, /\n## Data Retention\n/);
+	assert.match(t, /maintained in \[GitHub\]\(https:\/\/github\.com\/strandkip\/kereru\)\./);
 	assert.match(t, /hostmaster@example\.org/);
 	await post(msg({}));
-	assert.match(await (await get("/llms.txt")).text(), /That record is found/);
+	const after = await (await get("/llms.txt")).text();
+	assert.match(after, /That record is found/);
+	assert.match(after, /\{\?dns\} \| yes \| ns1\.example\.org/);
 	const h = await get("/", { headers: { accept: "text/html" } });
 	assert.equal(h.headers.get("content-type"), "text/html; charset=utf-8");
 	assert.match(h.headers.get("content-security-policy") ?? "",
@@ -445,6 +452,11 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const html = await h.text();
 	assert.doesNotMatch(html, /<script/i);
 	assert.match(html, /<pre>_dns\.ns1/);
+	assert.match(html, /<h2>Software<\/h2>/);
+	assert.match(html, /<p>kereru is not a resolver\. [^<]*REFUSED\. kereru is written to run in <a href="https:\/\/developers\.cloudflare\.com\/workers\/">Cloudflare Workers<\/a> and is maintained in <a href="https:\/\/github\.com\/strandkip\/kereru">GitHub<\/a>\.<\/p>/);
+	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
+	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org<\/a> \(192\.0\.2\.53, /);
+	assert.match(html, /<h2 id="origin-ns1\.example\.org">Origin ns1\.example\.org<\/h2>/);
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
 	assert.match(other, /is not a lookaside name/);
 	assert.equal((await get("/", { method: "HEAD" })).body, null);
@@ -519,7 +531,7 @@ test("with a pool, queries go through the address's pool object", async () => {
 	/* The front page shows each object's counts. */
 	let page = await (await s.get("/llms.txt")).text();
 	assert.match(page, /Queries are pipelined on up to 3 TCP sessions to /);
-	assert.match(page, /192\.0\.2\.53:53:0: 2 open now; since 2026-12-01T10:00:00\.000Z \(\d+ minutes\), 3 opened, 300 queries sent \(1 of them retries\), 299 answered, about 100 a connection\. Closed: 1 idle, 0 drained/);
+	assert.match(page, /192\.0\.2\.53:53:0: 2 open now; since 2026-12-01T10:00:00\.000Z \(\d+ minutes\), 3 opened, 300 queries sent \(1 of them retries\), 299 answered, about 100 per connection\. Closed: 1 idle, 0 drained/);
 	assert.match(page, /192\.0\.2\.53:53:1: no queries yet, or not reachable/);
 
 	/* An unreachable pool object: a connection of our own instead. */
@@ -591,7 +603,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
     "hidden", async () => {
 	let s = setup();
 	let t = await (await s.get("/llms.txt")).text();
-	const i = t.indexOf("{", t.indexOf("## Configuration"));
+	const i = t.indexOf("{", t.indexOf("## Worker Configuration"));
 	const shown = JSON.parse(t.slice(i, t.indexOf("\n}\n", i) + 2));
 	assert.deepEqual(shown, {
 	    resolver: "https://cloudflare-dns.com/dns-query",
@@ -616,6 +628,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
 	    why: "x" }) as PoolResult, stats: async () => undefined }) } } });
 	t = await (await s.get("/llms.txt")).text();
 	assert.match(t, /"addresses": "\(not shown\)"/);
+	assert.match(t, /\| unknown \| ns1\.example\.org \(addresses not shown\) \|/);
 	assert.match(t, /"pool": \{\n\s+"shards": 1/);
 	assert.match(t, /address 1, shard 0: no queries yet/);
 	assert.match(t, /address 2, shard 0: no queries yet/);
@@ -678,11 +691,12 @@ test("counts go to History in batches, after the response", async () => {
 	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
 	/* The pages show the activity. */
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /In the last hour: 5 queries taken; 5 sent to the origin over 5 connections, 1 a connection\./);
+	assert.match(t, /In the last hour: 5 queries received over DoH; 5 sent to the origin over 5 connections, 1 per connection\./);
 	assert.match(t, /Hour ending \(UTC\) +queries/);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	assert.match(h, /<svg viewBox/);
+	assert.match(h, /<figcaption>Queries received over DoH, per 10 minutes, over the last day \(UTC\)<\/figcaption>/);
 	assert.doesNotMatch(h, /<script/i);
 	/* Nothing in History names a client or a query. */
 	assert.doesNotMatch(JSON.stringify(stored), /www\.example\.org|192\.0\.2/);
@@ -746,6 +760,8 @@ test("one name, two origins: each its own addresses, consent and counts",
 	let r = await body(await post("/ns1.example.org/dns-query"));
 	assert.equal(r[3] & 0x0f, 5);
 	assert.equal(s.net.sent.length, 0);
+	assert.match(await (await s.get("/llms.txt")).text(),
+	    /ns1\.example\.org\/dns-query\{\?dns\} \| no \| /);
 	r = await body(await post("/ns2.example.com/dns-query"));
 	assert.equal(r[3] & 0x0f, 0);
 	assert.deepEqual(s.net.sent.map((x) => x.address), ["198.51.100.54"]);
@@ -762,14 +778,14 @@ test("one name, two origins: each its own addresses, consent and counts",
 	    "lookaside:doh.example.net/ns2.example.com",
 	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /stands in for 2 name servers: ns1\.example\.org, ns2\.example\.com\./);
+	assert.match(t, /ns1\.example\.org\/dns-query\{\?dns\} \| yes \| ns1\.example\.org \(192\.0\.2\.53\) \|\n\| https:\/\/doh\.example\.net\/ns2\.example\.com\/dns-query\{\?dns\} \| yes \| ns2\.example\.com \(198\.51\.100\.54\) \|/);
 	assert.match(t, /## Origin ns1\.example\.org\n/);
 	assert.match(t, /## Origin ns2\.example\.com\n/);
 	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
 	assert.equal(t.match(/That record is found/g)?.length, 2);
-	assert.deepEqual(t.match(/In the last day: \d+ queries taken; \d+ sent/g),
-	    ["In the last day: 2 queries taken; 1 sent",
-	    "In the last day: 1 queries taken; 1 sent"]);
+	assert.deepEqual(t.match(/In the last day: \d+ queries received over DoH; \d+ sent/g),
+	    ["In the last day: 2 queries received over DoH; 1 sent",
+	    "In the last day: 1 queries received over DoH; 1 sent"]);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	assert.equal(h.match(/<svg viewBox/g)?.length, 4);

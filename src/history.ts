@@ -152,7 +152,7 @@ function addTo(a: Counts, b: Counts): void {
 	a.connections += b.connections;
 }
 
-/* Origin queries a connection, to one decimal place; "-" for none. */
+/* Origin queries per connection, to one decimal place; "-" for none. */
 export function perConnection(c: Counts): string {
 	return c.connections === 0 ? "-" :
 	    (Math.round(c.originQueries / c.connections * 10) / 10).toString();
@@ -164,9 +164,10 @@ const hhmm = (minute: number) => new Date(minute * 60_000).toISOString()
 /* The view as plain text, for /llms.txt: totals, then hourly rows. */
 export function viewText(v: View): string[] {
 	const out = v.totals.map((t) => `In ${t.label}: ${t.lookaside.queries} ` +
-	    `queries taken; ${t.origin.originQueries} sent to the origin over ` +
-	    `${t.origin.connections} connections, ${perConnection(t.origin)} ` +
-	    "a connection.");
+	    `queries received over DoH; ${t.origin.originQueries} sent to ` +
+	    `the origin over ${t.origin.connections} connections, ` +
+	    `${perConnection(t.origin)} ` +
+	    "per connection.");
 	const per = Math.max(1, Math.round(60 / v.step));
 	const lines = ["Hour ending (UTC)  queries  to origin  connections  " +
 	    "per connection"];
@@ -220,11 +221,12 @@ export function viewCharts(v: View): string {
 	const labels = v.lookaside.map((_, i) =>
 	    hhmm(v.now - (v.lookaside.length - 1 - i) * v.step));
 	const q = bars(v.lookaside.map((c) => c.queries), labels,
-	    `Queries taken, per ${v.step} minutes, over the last day (UTC)`,
+	    `Queries received over DoH, per ${v.step} minutes, over the last ` +
+	    "day (UTC)",
 	    "queries");
 	const pc = bars(v.origin.map((c) => c.connections === 0 ? null :
 	    Math.round(c.originQueries / c.connections * 10) / 10), labels,
 	    `Origin queries per TCP connection, per ${v.step} minutes`,
-	    "a connection");
+	    "per connection");
 	return q + "\n" + pc;
 }

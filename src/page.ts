@@ -32,6 +32,7 @@ import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
 export const REPOSITORY = "https://github.com/strandkip/kereru";
+const WORKERS = "https://developers.cloudflare.com/workers/";
 
 export interface About {
 	host: string;
@@ -96,7 +97,7 @@ function poolLine(p: PoolSummary, now: number): string {
 	    `${new Date(s.since).toISOString()} ` +
 	    `(${Math.round((now - s.since) / 60_000)} minutes), ${s.opened} ` +
 	    `opened, ${s.queries} queries sent (${s.retried} of them ` +
-	    `retries), ${s.answered} answered, about ${per} a connection. ` +
+	    `retries), ${s.answered} answered, about ${per} per connection. ` +
 	    `Closed: ${c.idle} idle, ${c.drained} drained, ${c.origin} by ` +
 	    `the origin, ${c.bad} for a bad answer, ${c.unanswered} ` +
 	    `unanswered, ${c.write} on a failed write.`;
@@ -136,16 +137,63 @@ function status(v: Verdict | undefined): string {
 	    `, checked ${new Date(v.checked).toISOString()}`;
 }
 
-/* One section of the page; charts go with it in the HTML. */
+/*
+ * One section of the page; a table comes first, then the charts, in
+ * the HTML, then the paragraphs. A section with an id can be linked
+ * to; a table row with a link links its link column there.
+ */
 interface Section {
 	heading: string;
 	paras: string[];
+	id?: string;
+	table?: Table;
 	charts?: View;
+}
+
+interface Table {
+	head: string[];
+	/* The link covers the start of its cell: linkText, or all of it. */
+	rows: { cells: string[]; link?: string; linkText?: string }[];
+	linkColumn: number;
+}
+
+const anchor = (la: Lookaside) => `origin-${la.key}`;
+
+function consentWord(v: Verdict | undefined): string {
+	return v === undefined ? "unknown" : v.ok ? "yes" : "no";
+}
+
+/* NAME (ADDRESS, ...), the port only where it is not 53. */
+function originServer(la: Lookaside): string {
+	const addrs = la.hideAddresses ? "addresses not shown" :
+	    la.addresses.map((x) => x.port === 53 ? x.address :
+	    x.address.includes(":") ? `[${x.address}]:${x.port}` :
+	    `${x.address}:${x.port}`).join(", ");
+	return `${la.key} (${addrs})`;
+}
+
+/* What anyone who does not scroll should see: the service, live. */
+function serverStatus(a: About): Section {
+	return { heading: "Server Status", table: { linkColumn: 2,
+	    head: ["DoH URL template", "Origin Consent", "Origin server"],
+	    rows: (a.origins ?? []).map((o) => ({ link: anchor(o.lookaside),
+	    linkText: o.lookaside.key,
+	    cells: [`https://${a.host}${o.lookaside.dohpath}`,
+	    consentWord(o.consent), originServer(o.lookaside)] })) }, paras: [
+		`${a.host} receives queries over DoH and proxies them to the ` +
+		"nameservers above over TCP. Origin Consent is whether an SVCB " +
+		`record naming ${a.host} was found at the last check: unknown ` +
+		"until the first query for it. Without it, every query for that " +
+		"origin gets REFUSED, with Extended DNS Error 18 (Prohibited) " +
+		"saying what is missing. More information about queries to each " +
+		"origin server can be found in the sections below.",
+	] };
 }
 
 function originSection(o: OriginAbout): Section {
 	const la = o.lookaside;
-	return { heading: `Origin ${la.key}`, charts: o.history, paras: [
+	return { heading: `Origin ${la.key}`, id: anchor(la),
+	    charts: o.history, paras: [
 		`DoH URL template: https://${la.host}${la.dohpath}`,
 		"The record that gives consent:",
 		svcbRecord(la),
@@ -160,14 +208,20 @@ function originSection(o: OriginAbout): Section {
 		    "nothing about any one query:",
 		...(o.pools ?? []).map((p) => poolLine(p, Date.now())),
 		...(o.history === undefined ?
-		    ["No counts over time are available just now."] :
-		    viewText(o.history)),
+		    ["No counts over time are available just now."] : [
+		    "Activity: totals per minute, kept for a week, of queries " +
+		    "received over DoH and of queries sent to the origin with the " +
+		    "TCP " +
+		    "connections they went over. No client addresses and no " +
+		    "names asked about are kept. An instance of the Worker may " +
+		    "hold back a few queries' counts for a while, so recent " +
+		    "figures can be a little low.",
+		    ...viewText(o.history)]),
 	] };
 }
 
 /* Paragraphs shared by both forms. */
 function sections(a: About): Section[] {
-	const out: [string, string[]][] = [];
 	const intro = [
 		"kereru is a DNS over HTTPS (RFC 8484) lookaside server for " +
 		"authoritative DNS. It stands in for ordinary name servers, " +
@@ -176,62 +230,42 @@ function sections(a: About): Section[] {
 		"to the origin over DNS over TCP and returns the origin's answer " +
 		"unchanged, apart from the message ID and the EDNS options that " +
 		"belong to a connection (COOKIE, edns-tcp-keepalive, Padding).",
-		"It is not a resolver. Names the origin is not authoritative for " +
-		"get the origin's own answer, normally REFUSED.",
+		"kereru is not a resolver. Names the origin is not authoritative " +
+		"for get the origin's own answer, normally REFUSED. kereru is " +
+		`written to run in [Cloudflare Workers](${WORKERS}) and is ` +
+		`maintained in [GitHub](${REPOSITORY}).`,
 	];
-	out.push(["What this is", intro]);
-	if (a.broken) {
-		out.push(["Status", ["This server's configuration is invalid, " +
-		    "so every query gets SERVFAIL until its operator fixes it.",
-		    ...(a.why ? [a.why] : [])]]);
-	} else if (a.lookaside !== undefined) {
-		const h = a.lookaside;
-		const names = [...h.origins.keys()];
-		out.push(["This lookaside", [
-			(names.length === 1 ? `${a.host} stands in for the name ` +
-			`server ${names[0]}. Its DoH URL names it in the path, ` +
-			"and its operator gives consent with an SVCB record. " :
-			`${a.host} stands in for ${names.length} name servers: ` +
-			`${names.join(", ")}. Each has its own DoH URL, which ` +
-			"names it in the path, and its own SVCB record giving " +
-			"consent. ") + "Without the record, every query for that " +
-			"origin gets REFUSED, with Extended DNS Error 18 " +
-			"(Prohibited) saying what is missing.",
-			"Counts over time are totals per minute, kept for a week: " +
-			"queries taken for each origin, and queries sent to it with " +
-			"the TCP connections they went over. No client addresses " +
-			"and no names asked about are kept. An instance of the " +
-			"Worker may hold back a few queries' counts for a while, so " +
-			"recent figures can be a little low.",
-		]]);
-		const rest: Section[] = (a.origins ?? []).map(originSection);
-		rest.push({ heading: "Configuration", paras: [
-			"As this server read it, with defaults filled in:",
-			configJson(a) ?? "",
+	const what: Section = { heading: "Software", paras: intro };
+	if (a.broken)
+		return [{ heading: "Server Status", paras: [
+		    "This server's configuration is invalid, so every query gets " +
+		    "SERVFAIL until its operator fixes it.",
+		    ...(a.why ? [a.why] : [])] }, what, ...tail(a)];
+	const h = a.lookaside;
+	if (h === undefined)
+		return [what, { heading: "This host", paras: [
+		    `${a.host} is not a lookaside name, so DoH queries sent here ` +
+		    "get 421 Misdirected Request."] }, ...tail(a)];
+	const out: Section[] = [serverStatus(a), what,
+	    ...(a.origins ?? []).map(originSection)];
+	out.push({ heading: "Worker Configuration", paras: [
+		"As this server read it, with defaults filled in:",
+		configJson(a) ?? "",
+	] });
+	if (h.experiments.length > 0)
+		out.push({ heading: "Experiments", paras: [
+			"Switched on for this lookaside: " +
+			h.experiments.join(", ") + ". post-only and get-only " +
+			"answer the other method with 405; no-store gives " +
+			"answers Cache-Control: no-store instead of a max-age.",
 		] });
-		if (h.experiments.length > 0)
-			rest.push({ heading: "Experiments", paras: [
-				"Switched on for this lookaside: " +
-				h.experiments.join(", ") + ". post-only and get-only " +
-				"answer the other method with 405; no-store gives " +
-				"answers Cache-Control: no-store instead of a max-age.",
-			] });
-		return [...out.map(([heading, paras]) => ({ heading, paras })),
-		    ...rest, ...tail(a)];
-	} else {
-		out.push(["This host", [
-			`${a.host} is not a lookaside name, so DoH queries sent ` +
-			"here get 421 Misdirected Request.",
-		]]);
-	}
-	return [...out.map(([heading, paras]) => ({ heading, paras })),
-	    ...tail(a)];
+	return [...out, ...tail(a)];
 }
 
 /* The sections every page ends with. */
 function tail(a: About): Section[] {
 	const out: [string, string[]][] = [];
-	out.push(["What it keeps", [
+	out.push(["Data Retention", [
 		"Nothing: no queries, answers or addresses are logged or " +
 		"stored. A rate limiter counts queries per client address for a " +
 		"minute, a counter totals queries per hour, and pool objects " +
@@ -250,31 +284,64 @@ function tail(a: About): Section[] {
 	return out.map(([heading, paras]) => ({ heading, paras }));
 }
 
+/* kereru is the software; the host is the server it is running as. */
+const title = (a: About) => `kereru running as ${a.host}`;
+
 export function aboutText(a: About): string {
-	const lines = [`kereru ${VERSION}`, ""];
-	for (const { heading, paras } of sections(a)) {
+	const lines = [`# ${title(a)}`, "", `kereru ${VERSION}`, ""];
+	for (const { heading, paras, table } of sections(a)) {
 		lines.push(`## ${heading}`, "");
+		if (table !== undefined)
+			lines.push(...textTable(table), "");
 		for (const p of paras)
 			lines.push(p, "");
 	}
 	return lines.join("\n");
 }
 
+/* A Markdown table, for agents and for people reading the text. */
+function textTable(t: Table): string[] {
+	const row = (c: string[]) => `| ${c.join(" | ")} |`;
+	return [row(t.head), row(t.head.map(() => "---")),
+	    ...t.rows.map((r) => row(r.cells))];
+}
+
+function htmlTable(t: Table): string {
+	const cell = (c: string, i: number, link?: string, text = c) =>
+	    `<td>${i === t.linkColumn && link !== undefined &&
+	    c.startsWith(text) ? `<a href="#${esc(link)}">${esc(text)}</a>` +
+	    esc(c.slice(text.length)) : esc(c)}</td>`;
+	return "<table>\n<thead><tr>" + t.head.map((h) =>
+	    `<th>${esc(h)}</th>`).join("") + "</tr></thead>\n<tbody>\n" +
+	    t.rows.map((r) => "<tr>" + r.cells.map((c, i) =>
+	    cell(c, i, r.link, r.linkText)).join("") + "</tr>").join("\n") +
+	    "\n</tbody>\n</table>\n";
+}
+
+/*
+ * A paragraph's [text](https://...) as a link in the HTML; the text
+ * form keeps it as Markdown. Run on escaped text.
+ */
+const links = (s: string) => s.replace(
+    /\[([^\]]+)\]\((https:\/\/[^)\s"]+)\)/g, '<a href="$2">$1</a>');
+
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 export function aboutHtml(a: About): string {
-	const body = sections(a).map((s) => `<h2>${esc(s.heading)}</h2>\n` +
+	const body = sections(a).map((s) => (s.id === undefined ? "<h2>" :
+	    `<h2 id="${esc(s.id)}">`) + `${esc(s.heading)}</h2>\n` +
+	    (s.table !== undefined ? htmlTable(s.table) : "") +
 	    (s.charts !== undefined ? viewCharts(s.charts) + "\n" : "") +
 	    s.paras.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ||
 	    p.startsWith("{") || p.startsWith("Hour ending") ?
-	    `<pre>${esc(p)}</pre>` : `<p>${esc(p)}</p>`).join("\n")).join("\n");
+	    `<pre>${esc(p)}</pre>` : `<p>${links(esc(p))}</p>`).join("\n")).join("\n");
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kereru: ${esc(a.host)}</title>
+<title>${esc(title(a))}</title>
 <link rel="alternate" type="text/plain" href="/llms.txt">
 <style>
 :root { color-scheme: light dark; }
@@ -287,11 +354,14 @@ figure { margin: 1rem 0; }
 .chart rect { fill: currentColor; opacity: 0.6; }
 .chart text { fill: currentColor; opacity: 0.7; }
 figcaption { font-size: 0.85rem; opacity: 0.8; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid #8884; overflow-wrap: anywhere; }
 footer { margin-top: 2rem; font-size: 0.85rem; opacity: 0.7; }
 </style>
 </head>
 <body>
-<h1>kereru</h1>
+<h1>${esc(title(a))}</h1>
 ${body}
 <footer>kereru ${VERSION}. <a href="${REPOSITORY}">Source</a>.</footer>
 </body>
