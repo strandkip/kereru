@@ -39,6 +39,7 @@ export interface About {
 	origins?: OriginAbout[];	/* in the configuration's order */
 	contact: string;
 	broken: boolean;	/* the configuration did not parse */
+	why?: string;		/* and why, addresses masked */
 	resolver?: string;	/* where consent is looked up */
 }
 
@@ -181,7 +182,8 @@ function sections(a: About): Section[] {
 	out.push(["What this is", intro]);
 	if (a.broken) {
 		out.push(["Status", ["This server's configuration is invalid, " +
-		    "so every query gets SERVFAIL until its operator fixes it."]]);
+		    "so every query gets SERVFAIL until its operator fixes it.",
+		    ...(a.why ? [a.why] : [])]]);
 	} else if (a.lookaside !== undefined) {
 		const h = a.lookaside;
 		const names = [...h.origins.keys()];

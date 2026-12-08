@@ -24,7 +24,8 @@
  * /llms.txt, and the limits.
  */
 
-import { type Config, DOH_SUFFIX, type Lookaside, parseConfig } from
+import { type Config, ConfigError, DOH_SUFFIX, type Lookaside,
+    parseConfig } from
     "./config.ts";
 import { ConsentCache } from "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
@@ -131,6 +132,8 @@ export class State {
 	raw: string | undefined = undefined;
 	config: Config | undefined = undefined;
 	broken = false;
+	/* Why it did not parse, addresses masked, for the page. */
+	why = "";
 	consent = new ConsentCache();
 	tokens = new Tokens();
 	/* Counts for History not yet reported (history.ts). */
@@ -149,14 +152,34 @@ export class State {
 			try {
 				this.config = parseConfig(env.KERERU_CONFIG);
 				this.broken = false;
-			} catch {
+				this.why = "";
+			} catch (e) {
 				this.config = undefined;
 				this.broken = true;
+				this.why = brokenWhy(v, e);
 			}
 			this.consent = new ConsentCache();
 		}
 		return this.config;
 	}
+}
+
+/*
+ * What the page says about a configuration that did not parse: what
+ * the variable arrived as, and the parser's reason, with anything like
+ * an address masked, since the configuration may be hiding some.
+ */
+export function brokenWhy(v: unknown, e: unknown): string {
+	const as = v === undefined ? "nothing (not set)" :
+	    typeof v === "string" ? `text, ${v.length} characters` :
+	    Array.isArray(v) ? "a list" : `a JSON ${v === null ? "null" :
+	    typeof v}`;
+	const msg = e instanceof ConfigError ? e.message :
+	    `an unexpected ${e instanceof Error ? e.name : "error"}`;
+	return `KERERU_CONFIG arrived as ${as}: ` + msg
+	    .replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, "(address)")
+	    .replace(/\[?[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,}\]?(:\d+)?/g,
+	    "(address)");
 }
 
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; " +
@@ -418,7 +441,7 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 	    history: await history(env, la) })));
 	const about = { host, lookaside: h, origins,
 	    contact: st.config?.contact ?? "jabley@strandkip.nl",
-	    broken: st.broken, resolver: st.config?.resolver };
+	    broken: st.broken, why: st.why, resolver: st.config?.resolver };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
 		"content-type": html ? "text/html; charset=utf-8" :

@@ -21,8 +21,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Env, type PoolCall, type PoolResult, State, fromBase64url,
-    handleRequest } from "../src/app.ts";
+import { type Env, type PoolCall, type PoolResult, State, brokenWhy,
+    fromBase64url, handleRequest } from "../src/app.ts";
 import { Window } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
 import { type Row, view } from "../src/history.ts";
@@ -394,7 +394,37 @@ test("a JSON variable, already an object, works as the text does",
 	/* Different contents are read again; a bad object is refused. */
 	s.env.KERERU_CONFIG = { lookaside: 1 };
 	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 2);
-	assert.match(await (await s.get("/")).text(), /configuration is invalid/);
+	const t = await (await s.get("/")).text();
+	assert.match(t, /configuration is invalid/);
+	/* The page says why, so the operator need not guess. */
+	assert.match(t, /KERERU_CONFIG arrived as a JSON object: contact must be a non-empty string/);
+});
+
+test("the reason a configuration is refused masks addresses", () => {
+	const why = (v: unknown) => {
+		try {
+			parseConfig(v);
+		} catch (e) {
+			return brokenWhy(v, e);
+		}
+		return "parsed";
+	};
+	const conf = (a: string) => ({ contact: "x", lookaside: { [HOST]: {
+	    origins: { "ns1.example.org": { addresses: [a] } } } } });
+	for (const a of ["104.16.1.1", "2606:4700::1111", "192.0.2.1:22",
+	    "[2001:db8::1]:80", "::ffff:104.16.1.1"]) {
+		const w = why(conf(a));
+		assert.match(w, /^KERERU_CONFIG arrived as a JSON object: doh\.example\.net: ns1\.example\.org: \(address\)/, a);
+		assert.doesNotMatch(w, /104\.16|2606|192\.0\.2|2001|db8/, w);
+	}
+	assert.equal(why(undefined), "KERERU_CONFIG arrived as nothing " +
+	    "(not set): KERERU_CONFIG is not set");
+	assert.equal(why("{"), "KERERU_CONFIG arrived as text, 1 characters: " +
+	    "KERERU_CONFIG is not valid JSON");
+	assert.equal(why([]), "KERERU_CONFIG arrived as a list: KERERU_CONFIG " +
+	    "must be a JSON object");
+	assert.equal(brokenWhy({}, new TypeError("x 192.0.2.1")),
+	    "KERERU_CONFIG arrived as a JSON object: an unexpected TypeError");
 });
 
 test("the pages describe the lookaside, its record and its status", async () => {
