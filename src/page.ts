@@ -97,7 +97,7 @@ function poolLine(p: PoolSummary, now: number): string {
 	    `${new Date(s.since).toISOString()} ` +
 	    `(${Math.round((now - s.since) / 60_000)} minutes), ${s.opened} ` +
 	    `opened, ${s.queries} queries sent (${s.retried} of them ` +
-	    `retries), ${s.answered} answered, about ${per} a connection. ` +
+	    `retries), ${s.answered} answered, about ${per} per connection. ` +
 	    `Closed: ${c.idle} idle, ${c.drained} drained, ${c.origin} by ` +
 	    `the origin, ${c.bad} for a bad answer, ${c.unanswered} ` +
 	    `unanswered, ${c.write} on a failed write.`;

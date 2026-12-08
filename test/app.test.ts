@@ -531,7 +531,7 @@ test("with a pool, queries go through the address's pool object", async () => {
 	/* The front page shows each object's counts. */
 	let page = await (await s.get("/llms.txt")).text();
 	assert.match(page, /Queries are pipelined on up to 3 TCP sessions to /);
-	assert.match(page, /192\.0\.2\.53:53:0: 2 open now; since 2026-12-01T10:00:00\.000Z \(\d+ minutes\), 3 opened, 300 queries sent \(1 of them retries\), 299 answered, about 100 a connection\. Closed: 1 idle, 0 drained/);
+	assert.match(page, /192\.0\.2\.53:53:0: 2 open now; since 2026-12-01T10:00:00\.000Z \(\d+ minutes\), 3 opened, 300 queries sent \(1 of them retries\), 299 answered, about 100 per connection\. Closed: 1 idle, 0 drained/);
 	assert.match(page, /192\.0\.2\.53:53:1: no queries yet, or not reachable/);
 
 	/* An unreachable pool object: a connection of our own instead. */
@@ -691,7 +691,7 @@ test("counts go to History in batches, after the response", async () => {
 	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
 	/* The pages show the activity. */
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /In the last hour: 5 queries received over DoH; 5 sent to the origin over 5 connections, 1 a connection\./);
+	assert.match(t, /In the last hour: 5 queries received over DoH; 5 sent to the origin over 5 connections, 1 per connection\./);
 	assert.match(t, /Hour ending \(UTC\) +queries/);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();

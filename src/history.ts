@@ -152,7 +152,7 @@ function addTo(a: Counts, b: Counts): void {
 	a.connections += b.connections;
 }
 
-/* Origin queries a connection, to one decimal place; "-" for none. */
+/* Origin queries per connection, to one decimal place; "-" for none. */
 export function perConnection(c: Counts): string {
 	return c.connections === 0 ? "-" :
 	    (Math.round(c.originQueries / c.connections * 10) / 10).toString();
@@ -167,7 +167,7 @@ export function viewText(v: View): string[] {
 	    `queries received over DoH; ${t.origin.originQueries} sent to ` +
 	    `the origin over ${t.origin.connections} connections, ` +
 	    `${perConnection(t.origin)} ` +
-	    "a connection.");
+	    "per connection.");
 	const per = Math.max(1, Math.round(60 / v.step));
 	const lines = ["Hour ending (UTC)  queries  to origin  connections  " +
 	    "per connection"];
@@ -227,6 +227,6 @@ export function viewCharts(v: View): string {
 	const pc = bars(v.origin.map((c) => c.connections === 0 ? null :
 	    Math.round(c.originQueries / c.connections * 10) / 10), labels,
 	    `Origin queries per TCP connection, per ${v.step} minutes`,
-	    "a connection");
+	    "per connection");
 	return q + "\n" + pc;
 }

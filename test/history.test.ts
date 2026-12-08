@@ -102,7 +102,7 @@ test("a view buckets the last day and totals the hour, day and week", () => {
 	assert.equal(v.origin[143].connections, 2);
 });
 
-test("queries a connection, in text and in charts", () => {
+test("queries per connection, in text and in charts", () => {
 	assert.equal(perConnection({ queries: 0, originQueries: 7,
 	    connections: 0 }), "-");
 	assert.equal(perConnection({ queries: 0, originQueries: 10,
@@ -113,7 +113,7 @@ test("queries a connection, in text and in charts", () => {
 	    "lookaside:a", "origin:o", M);
 	const t = viewText(v);
 	assert.equal(t[0], "In the last hour: 3 queries received over DoH; 12 sent to the " +
-	    "origin over 2 connections, 6 a connection.");
+	    "origin over 2 connections, 6 per connection.");
 	const table = t[3].split("\n");
 	assert.equal(table.length, 25);
 	assert.match(table[24], /^12:00 +3 +12 +2 +6$/);
@@ -122,7 +122,7 @@ test("queries a connection, in text and in charts", () => {
 	const c = viewCharts(v);
 	assert.doesNotMatch(c, /<script/i);
 	assert.match(c, /<title>12:00: 3 queries<\/title>/);
-	assert.match(c, /<title>12:00: 6 a connection<\/title>/);
+	assert.match(c, /<title>12:00: 6 per connection<\/title>/);
 	assert.equal((c.match(/<figure>/g) ?? []).length, 2);
 });
 
