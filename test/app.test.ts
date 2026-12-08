@@ -437,6 +437,8 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /not checked yet/);
 	assert.match(t, /github\.com\/strandkip\/kereru/);
+	assert.match(t, /\n## Software\n/);
+	assert.match(t, /maintained in \[GitHub\]\(https:\/\/github\.com\/strandkip\/kereru\)\./);
 	assert.match(t, /hostmaster@example\.org/);
 	await post(msg({}));
 	const after = await (await get("/llms.txt")).text();
@@ -449,6 +451,8 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const html = await h.text();
 	assert.doesNotMatch(html, /<script/i);
 	assert.match(html, /<pre>_dns\.ns1/);
+	assert.match(html, /<h2>Software<\/h2>/);
+	assert.match(html, /<p>kereru is not a resolver\. [^<]*REFUSED\. kereru is written to run in <a href="https:\/\/developers\.cloudflare\.com\/workers\/">Cloudflare Workers<\/a> and is maintained in <a href="https:\/\/github\.com\/strandkip\/kereru">GitHub<\/a>\.<\/p>/);
 	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
 	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org<\/a> \(192\.0\.2\.53, /);
 	assert.match(html, /<h2 id="origin-ns1\.example\.org">Origin ns1\.example\.org<\/h2>/);

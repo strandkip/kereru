@@ -32,6 +32,7 @@ import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
 export const REPOSITORY = "https://github.com/strandkip/kereru";
+const WORKERS = "https://developers.cloudflare.com/workers/";
 
 export interface About {
 	host: string;
@@ -228,10 +229,12 @@ function sections(a: About): Section[] {
 		"to the origin over DNS over TCP and returns the origin's answer " +
 		"unchanged, apart from the message ID and the EDNS options that " +
 		"belong to a connection (COOKIE, edns-tcp-keepalive, Padding).",
-		"It is not a resolver. Names the origin is not authoritative for " +
-		"get the origin's own answer, normally REFUSED.",
+		"kereru is not a resolver. Names the origin is not authoritative " +
+		"for get the origin's own answer, normally REFUSED. kereru is " +
+		`written to run in [Cloudflare Workers](${WORKERS}) and is ` +
+		`maintained in [GitHub](${REPOSITORY}).`,
 	];
-	const what: Section = { heading: "What this is", paras: intro };
+	const what: Section = { heading: "Software", paras: intro };
 	if (a.broken)
 		return [{ heading: "Server Status", paras: [
 		    "This server's configuration is invalid, so every query gets " +
@@ -314,6 +317,13 @@ function htmlTable(t: Table): string {
 	    "\n</tbody>\n</table>\n";
 }
 
+/*
+ * A paragraph's [text](https://...) as a link in the HTML; the text
+ * form keeps it as Markdown. Run on escaped text.
+ */
+const links = (s: string) => s.replace(
+    /\[([^\]]+)\]\((https:\/\/[^)\s"]+)\)/g, '<a href="$2">$1</a>');
+
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -324,7 +334,7 @@ export function aboutHtml(a: About): string {
 	    (s.charts !== undefined ? viewCharts(s.charts) + "\n" : "") +
 	    s.paras.map((p) => p.startsWith("_dns.") || p.startsWith("DoH URL") ||
 	    p.startsWith("{") || p.startsWith("Hour ending") ?
-	    `<pre>${esc(p)}</pre>` : `<p>${esc(p)}</p>`).join("\n")).join("\n");
+	    `<pre>${esc(p)}</pre>` : `<p>${links(esc(p))}</p>`).join("\n")).join("\n");
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
