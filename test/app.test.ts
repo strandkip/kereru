@@ -1033,12 +1033,14 @@ test("isolates share consent verdicts through the Consent object",
 	assert.equal(n(), 2);
 	/* A verdict that claims to hold longer than any may is ignored. */
 	const k = "doh.example.net/ns1.example.org";
-	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock },
-	    until: s.net.clock + 7_200_000 });
+	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock,
+	    addresses: ["192.0.2.53"] }, until: s.net.clock + 7_200_000 });
 	await postAs(new State());
 	assert.equal(n(), 3);
 	/* So is one that is not a verdict at all. */
 	for (const verdict of ["yes", { ok: true, reason: "x" },
+	    /* Consent from before addresses came with it. */
+	    { ok: true, reason: "x", checked: s.net.clock },
 	    { ok: 1, reason: "x", checked: 0 },
 	    /* Nor one whose addresses could not have come from here. */
 	    { ok: true, reason: "x", checked: 0, addresses: ["10.0.0.53"] },
@@ -1050,7 +1052,7 @@ test("isolates share consent verdicts through the Consent object",
 		store.set(k, { verdict, until: s.net.clock + 60_000 });
 		await postAs(new State());
 	}
-	assert.equal(n(), 10);
+	assert.equal(n(), 11);
 	/* The page ignores what is not a verdict, too. */
 	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock,
 	    addresses: [7] }, until: s.net.clock + 60_000 });
@@ -1059,7 +1061,7 @@ test("isolates share consent verdicts through the Consent object",
 	down = true;
 	const r = await postAs(new State());
 	assert.equal(r.status, 200);
-	assert.equal(n(), 11);
+	assert.equal(n(), 12);
 	assert.match(await pageAs(new State()), /\| unknown \|/);
 });
 
@@ -1090,7 +1092,8 @@ test("a shared refusal is shared too, and the page shows the newer " +
 	assert.equal(consentLookups(s.net), 1);
 	/* A newer verdict from elsewhere wins over this isolate's own. */
 	store.set("doh.example.net/ns1.example.org", { verdict: { ok: true,
-	    reason: "found elsewhere", checked: s.net.clock + 1 },
+	    reason: "found elsewhere", checked: s.net.clock + 1,
+	    addresses: ["192.0.2.53"] },
 	    until: s.net.clock + 60_000 });
 	assert.match(await (await s.get("/llms.txt")).text(), /\| yes \|[^]*That record is found \(found elsewhere\)/);
 });
