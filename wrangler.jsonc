@@ -54,9 +54,10 @@
 		{ "tag": "v4", "new_sqlite_classes": ["Consent"] }
 	],
 	// A ceiling for bugs. Subrequests for a query: consent from the
-	// Consent object, a lookup and a write back to it, two origin
-	// tries (each a pool call, or a connection and a fallback), one
-	// counter report, one origin lease, one History report: 11. The
+	// Consent object, three lookups (SVCB, A, AAAA) and a write back
+	// to it, two origin tries (each a pool call, or a connection and
+	// a fallback), one counter report, one origin lease, one History
+	// report: 13. The
 	// front page asks Consent once, up to 24 pool objects for their
 	// counts, and History once for each origin, at most 8: 33.
 	"limits": { "cpu_ms": 50, "subrequests": 40 }

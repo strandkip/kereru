@@ -29,7 +29,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	MessageError, addKeepalive, keepaliveMs, layout, localAnswer, minTtl,
+	MessageError, addKeepalive, addressAnswers, keepaliveMs, layout, localAnswer, minTtl,
 	pad, questionBytes, readName, stripHopByHop, svcbAnswers,
 } from "../src/msg.ts";
 import { Pool } from "../src/pool.ts";
@@ -57,6 +57,11 @@ const SEEDS = [
 	reply(msg({ qname: "_dns.ns1.example.org", qtype: 64 }), { answer: [
 	    rr({ owner: [0xc0, 12], type: 64, rdata: svcb(1, "doh.example.net",
 	    [alpn("h2", "h3"), dohpath("/dns-query{?dns}")]) })] }),
+	/* A CNAME to an address, as a resolver gives it. */
+	reply(msg({ qname: "ns1.example.org", qtype: 28 }), { answer: [
+	    rr({ owner: [0xc0, 12], type: 5, rdata: [4, 104, 111, 115, 116,
+	    0xc0, 16] }), rr({ owner: [4, 104, 111, 115, 116, 0xc0, 16],
+	    type: 28, rdata: Array(16).fill(1) })] }),
 ];
 
 function mutate(b: Uint8Array): Uint8Array {
@@ -94,6 +99,8 @@ test(`fuzzing message handling, ${ROUNDS} rounds`, () => {
 		const m = mutate(SEEDS[rnd(SEEDS.length)]);
 		only(() => layout(m));
 		only(() => svcbAnswers(m));
+		only(() => addressAnswers(m, "ns1.example.org.", 1));
+		only(() => addressAnswers(m, "ns1.example.org.", 28));
 		only(() => readName(m, 12));
 		let walked = true;
 		try {

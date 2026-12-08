@@ -113,11 +113,21 @@ mistake in the configuration.
   time it is useful to.
 - **The page.** The front page shows, for each origin under a lookaside name, the
   record to publish and whether it was found at the last check.
-- **Origin addresses.** Since the proxy now asks a resolver anyway, the
-  origin's A and AAAA could be looked up the same way and cached, and
-  the configured addresses become optional. This draft keeps them
-  configured, with the lookup as an option, so that a hidden or
-  unpublished address can still be used.
+- **Origin addresses.** Since the proxy asks a resolver anyway, the
+  origin's A and AAAA are looked up with the consent record, from the
+  same zone through the same validating resolver, and believed as
+  long (Joe, 8 December 2026). The trust is the same: anyone who could
+  forge the addresses could forge consent. The baseline is that
+  neither answer is bogus, which a validating resolver ensures by
+  answering SERVFAIL; `requireAuthenticData` insists on AD as well, for
+  all three answers, and replaces `requireValidation`, which only
+  covered the consent record and was misnamed, since validation
+  succeeds for unsigned data too. Addresses on Cloudflare's prefixes
+  or in special-purpose ranges are left out, and at most eight are
+  used. With consent but no usable address, a query gets SERVFAIL with
+  EDE 22 (No Reachable Authority) saying why. Configured addresses,
+  which this draft first had, are gone, and with them other ports and
+  hidden addresses; nothing needed either.
 
 ## The query path
 
@@ -257,18 +267,15 @@ Any request that is not a DoH query gets a description:
 One JSON document, held as a Worker variable set in the dashboard
 (type JSON, so that it can be read there; Joe, 7 December 2026), not
 in the repository,
-since origin addresses may belong to hidden servers and the conventions
-keep the maintainer's real hosts out of repositories. The repository
-holds an example with RFC 2606 names and documentation addresses:
+since the conventions keep the maintainer's real hosts out of
+repositories. The repository holds an example with RFC 2606 names:
 
 ```json
 {
   "lookaside": {
     "ns1-doh.example.net": {
       "origins": {
-        "ns1.example.org": {
-          "addresses": ["192.0.2.53", "[2001:db8::53]:53"]
-        }
+        "ns1.example.org": { "requireAuthenticData": true }
       },
       "experiments": ["no-store"]
     }
@@ -280,18 +287,14 @@ holds an example with RFC 2606 names and documentation addresses:
 One Worker serves any number of lookaside names, each a custom domain
 on the Worker, each with up to eight origins (a limit that keeps the
 front page within the Worker's subrequests). The origin's settings
-(addresses, pool, connection limit, validation, hiding addresses)
-belong to the origin; experiments belong to the name. The origin's addresses are
-configured rather than looked up, since a Worker has no start-up phase
-and looking them up per query would mean trusting a resolver on every
-cold start; a check (`make check-config`, or korimako's `dns_query`)
-compares them with the origin name's live A and AAAA records and
-reports any drift, changing nothing.
+(pool, connection limit, authentic data, location hint) belong to the
+origin; experiments belong to the name. The origin's addresses are not
+configured: they come from DNS with its consent (see "Consent").
 
 The Worker parses the configuration once per isolate, refuses to answer
-if it is malformed (every query gets SERVFAIL and the page says why),
-and refuses origin addresses on Cloudflare's published prefixes, which
-korimako's registry already lists.
+if it is malformed (every query gets SERVFAIL and the page says why).
+Origin addresses on Cloudflare's published prefixes, which korimako's
+registry already lists, are left out when they are looked up.
 
 ## Connections to the origin
 

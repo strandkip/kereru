@@ -33,20 +33,46 @@
  * the page shows the last verdict any isolate reached. The store only
  * ever holds verdicts this code reached itself; if it cannot be
  * reached, the isolate looks the record up as before.
+ *
+ * The origin's addresses come from here too, from its A and AAAA
+ * records, looked up with the SVCB and believed as long. The resolver
+ * validates, so an answer that is bogus never comes back; with
+ * requireAuthenticData, each answer must also be authentic (AD set),
+ * which an unsigned zone's cannot be. Addresses that are Cloudflare's
+ * or special-purpose are left out. Consent without addresses is still
+ * consent; the query gets SERVFAIL instead, as for an origin that
+ * cannot be reached.
  */
 
-import type { Config, Lookaside } from "./config.ts";
+import { type Config, type Lookaside, addressBytes, addressText,
+    unusable } from "./config.ts";
 import { CONSENT_MAX_S, CONSENT_MIN_S, CONSENT_RETRY_S,
     RESOLVER_TIMEOUT_MS } from "./limits.ts";
-import { T_SVCB, adBit, buildQuery, canonicalName, id, isResponse, rcode,
-    svcbAnswers } from "./msg.ts";
+import { T_A, T_AAAA, T_SVCB, adBit, addressAnswers, buildQuery,
+    canonicalName, id, isResponse, rcode, svcbAnswers } from "./msg.ts";
 import type { Transport } from "./transport.ts";
 
 export interface Verdict {
 	ok: boolean;
 	reason: string;		/* for the refusal's EXTRA-TEXT and the page */
 	checked: number;	/* when, in milliseconds */
+	/* With consent: the addresses found, port 53, and if none, why. */
+	addresses?: string[];
+	noAddresses?: string;
 }
+
+/*
+ * The lookaside as a query or the page should see it: with the
+ * addresses its verdict found, none if there is no verdict yet.
+ */
+export function withAddresses(la: Lookaside, v: Verdict | undefined):
+    Lookaside {
+	return { ...la, addresses: (v?.addresses ?? [])
+	    .map((address) => ({ address, port: 53 })) };
+}
+
+/* At most this many addresses from DNS are used, A first. */
+export const MAX_DNS_ADDRESSES = 8;
 
 interface Entry {
 	verdict: Promise<Verdict>;
@@ -72,7 +98,19 @@ export function isStored(s: unknown): s is Stored {
 	    typeof o.until === "number" && typeof o.verdict === "object" &&
 	    o.verdict !== null && typeof o.verdict.ok === "boolean" &&
 	    typeof o.verdict.reason === "string" &&
-	    typeof o.verdict.checked === "number";
+	    typeof o.verdict.checked === "number" &&
+	    (o.verdict.addresses === undefined ||
+	    (Array.isArray(o.verdict.addresses) &&
+	    o.verdict.addresses.length <= MAX_DNS_ADDRESSES &&
+	    o.verdict.addresses.every((a) => typeof a === "string" &&
+	    usable(a)))) &&
+	    (o.verdict.noAddresses === undefined ||
+	    typeof o.verdict.noAddresses === "string");
+}
+
+function usable(a: string): boolean {
+	const b = addressBytes(a);
+	return b !== undefined && unusable(b) === undefined;
 }
 
 const RCODES = ["NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP",
@@ -147,28 +185,46 @@ export class ConsentCache {
 	}
 }
 
+/*
+ * One question to the resolver: its answer, or why there is none. With
+ * authentic, an answer without AD counts as none.
+ */
+async function ask(t: Transport, cfg: Config, name: string, type: number,
+    label: string, authentic: boolean): Promise<Uint8Array | string> {
+	const what = `${name} ${label}`;
+	let ans: Uint8Array;
+	const qid = t.random16();
+	try {
+		ans = await t.doh(cfg.resolver, buildQuery(name, type, qid),
+		    RESOLVER_TIMEOUT_MS);
+	} catch {
+		return `could not look up ${what}`;
+	}
+	if (ans.length < 12 || !isResponse(ans) || id(ans) !== qid)
+		return `the resolver's answer for ${what} did not match the ` +
+		    "question";
+	if (rcode(ans) !== 0)
+		return `${what}: ` + (RCODES[rcode(ans)] ?? `RCODE ${rcode(ans)}`);
+	if (authentic && !adBit(ans))
+		return `${what} is not authenticated by DNSSEC (AD clear)`;
+	return ans;
+}
+
 async function lookup(t: Transport, cfg: Config, la: Lookaside):
     Promise<[Verdict, number]> {
 	const owner = "_dns." + la.origin;
 	const no = (reason: string): [Verdict, number] =>
 	    [{ ok: false, reason, checked: t.now() }, CONSENT_RETRY_S];
-	let ans: Uint8Array;
-	const qid = t.random16();
+	const v = la.requireAuthenticData;
+	const [ans, a, aaaa] = await Promise.all([
+	    ask(t, cfg, owner, T_SVCB, "SVCB", v),
+	    ask(t, cfg, la.origin, T_A, "A", v),
+	    ask(t, cfg, la.origin, T_AAAA, "AAAA", v)]);
+	if (typeof ans === "string")
+		return no(ans);
+	let ttl: number;
+	let verdict: Verdict;
 	try {
-		ans = await t.doh(cfg.resolver, buildQuery(owner, T_SVCB, qid),
-		    RESOLVER_TIMEOUT_MS);
-	} catch {
-		return no(`could not look up ${owner} SVCB`);
-	}
-	try {
-		if (ans.length < 12 || !isResponse(ans) || id(ans) !== qid)
-			return no(`the resolver's answer for ${owner} SVCB ` +
-			    "did not match the question");
-		if (rcode(ans) !== 0)
-			return no(`${owner} SVCB: ` +
-			    (RCODES[rcode(ans)] ?? `RCODE ${rcode(ans)}`));
-		if (la.requireValidation && !adBit(ans))
-			return no(`${owner} SVCB is not DNSSEC-validated`);
 		const set = svcbAnswers(ans).filter((r) => r.owner === owner);
 		const me = canonicalName(la.host);
 		const hit = set.find((r) => r.priority > 0 && r.target === me &&
@@ -177,13 +233,47 @@ async function lookup(t: Transport, cfg: Config, la: Lookaside):
 		if (hit === undefined)
 			return no(`no ${owner} SVCB record names ${la.host} ` +
 			    `with alpn h2 or h3 and dohpath ${la.dohpath}`);
-		const ttl = Math.min(...set.map((r) => r.ttl));
-		return [{ ok: true, reason: `${owner} SVCB names ${la.host}` +
-		    (adBit(ans) ? ", validated" : ", not validated"),
-		    checked: t.now() },
-		    Math.max(CONSENT_MIN_S, Math.min(CONSENT_MAX_S, ttl))];
+		ttl = Math.min(...set.map((r) => r.ttl));
+		verdict = { ok: true, reason: `${owner} SVCB names ${la.host}` +
+		    (adBit(ans) ? ", authenticated" : ", not authenticated"),
+		    checked: t.now() };
 	} catch {
 		return no(`the resolver's answer for ${owner} SVCB could not ` +
 		    "be read");
 	}
+	{
+		const found: string[] = [], why: string[] = [];
+		let failed = false;
+		for (const [got, type, label] of [[a, T_A, "A"],
+		    [aaaa, T_AAAA, "AAAA"]] as const) {
+			if (typeof got === "string") {
+				why.push(got);
+				failed = true;
+				continue;
+			}
+			try {
+				for (const r of addressAnswers(got, la.origin, type)) {
+					const text = addressText(r.address);
+					const bad = unusable(r.address);
+					ttl = Math.min(ttl, r.ttl);
+					if (bad !== undefined)
+						why.push(`${text} is ${bad}`);
+					else if (!found.includes(text))
+						found.push(text);
+				}
+			} catch {
+				why.push(`the resolver's answer for ${la.origin} ` +
+				    `${label} could not be read`);
+				failed = true;
+			}
+		}
+		verdict.addresses = found.slice(0, MAX_DNS_ADDRESSES);
+		if (found.length === 0)
+			verdict.noAddresses = why.length > 0 ? why.join("; ") :
+			    `${la.origin} has no A or AAAA records`;
+		/* A failed lookup is tried again soon, as a refusal is. */
+		if (failed)
+			ttl = Math.min(ttl, CONSENT_RETRY_S);
+	}
+	return [verdict, Math.max(CONSENT_MIN_S, Math.min(CONSENT_MAX_S, ttl))];
 }

@@ -45,7 +45,8 @@ flags, RCODEs, EDNS and padding right to the RFC.
 - Pass the origin's bytes through. The only changes to an answer are
   the ID, the three hop-by-hop options and padding. kereru builds an
   answer itself only for: no consent (REFUSED, EDE 18), zone transfers
-  (REFUSED, EDE 18), the origin failing (SERVFAIL), the hourly ceiling
+  (REFUSED, EDE 18), the origin failing (SERVFAIL), no usable origin
+  address (SERVFAIL, EDE 22), the hourly ceiling
   (SERVFAIL, EDE 23), a broken configuration (SERVFAIL). Anything else
   the origin judges, malformed queries included.
 - Limits that say "slow down" are HTTP 429, not DNS answers (Joe, 5
@@ -87,10 +88,13 @@ flags, RCODEs, EDNS and padding right to the RFC.
   would be ambiguous. The configuration lists origins under each
   name's `origins`; experiments belong to the name.
 
-## Not built yet
-
-- Comparing configured origin addresses with the live A and AAAA
-  records (`make check-config` only checks the file today).
+- Origin addresses come from DNS, never the configuration (Joe, 8
+  December 2026): A and AAAA, looked up with the `_dns` SVCB through
+  the validating resolver, and cached and shared with it.
+  `requireAuthenticData` insists on AD for all three. Keys from
+  before (`addresses`, `hideAddresses`, `requireValidation`) are
+  accepted and ignored, with a note on the page, until the live
+  configuration has none; then remove `RETIRED` in `config.ts`.
 
 ## Build and test
 

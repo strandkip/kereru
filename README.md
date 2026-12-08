@@ -37,8 +37,12 @@ people's messages.
   several messages.
 - Anything over HTTPS that is not a DoH query gets a description of
   what this is, as HTML for browsers and plain text for programs, at
-  `/` and `/llms.txt`, including the lookaside's configuration (its
-  origin's addresses too, unless the configuration hides them).
+  `/` and `/llms.txt`, including the lookaside's configuration.
+
+Each origin's addresses come from its own A and AAAA records, looked
+up through the validating resolver with the consent record and
+believed as long. With `requireAuthenticData`, both lookups must come
+back authenticated by DNSSEC (AD set), which an unsigned zone's cannot.
 
 Every DoH URL names its origin in the path,
 `https://doh.example.net/ns1.example.org/dns-query`, so one lookaside
