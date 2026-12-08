@@ -430,14 +430,18 @@ test("the reason a configuration is refused masks addresses", () => {
 test("the pages describe the lookaside, its record and its status", async () => {
 	const { get, post } = setup();
 	const t = await (await get("/")).text();
-	assert.match(t, /stands in for the name server ns1\.example\.org\. Its DoH URL/);
+	/* Server Status comes first, with a row for the origin. */
+	assert.match(t, /^kereru [0-9.]+\n\n## Server Status\n\n\| DoH URL template \| Origin Consent \| Origin server \|\n\| --- \| --- \| --- \|\n\| https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\} \| unknown \| ns1\.example\.org \(192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\) \|\n/);
+	assert.match(t, /stands in for this name server\./);
 	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /not checked yet/);
 	assert.match(t, /github\.com\/strandkip\/kereru/);
 	assert.match(t, /hostmaster@example\.org/);
 	await post(msg({}));
-	assert.match(await (await get("/llms.txt")).text(), /That record is found/);
+	const after = await (await get("/llms.txt")).text();
+	assert.match(after, /That record is found/);
+	assert.match(after, /\{\?dns\} \| yes \| ns1\.example\.org/);
 	const h = await get("/", { headers: { accept: "text/html" } });
 	assert.equal(h.headers.get("content-type"), "text/html; charset=utf-8");
 	assert.match(h.headers.get("content-security-policy") ?? "",
@@ -445,6 +449,9 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const html = await h.text();
 	assert.doesNotMatch(html, /<script/i);
 	assert.match(html, /<pre>_dns\.ns1/);
+	assert.match(html, /<h1>kereru<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
+	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org \(192\.0\.2\.53/);
+	assert.match(html, /<h2 id="origin-ns1\.example\.org">Origin ns1\.example\.org<\/h2>/);
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
 	assert.match(other, /is not a lookaside name/);
 	assert.equal((await get("/", { method: "HEAD" })).body, null);
@@ -591,7 +598,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
     "hidden", async () => {
 	let s = setup();
 	let t = await (await s.get("/llms.txt")).text();
-	const i = t.indexOf("{", t.indexOf("## Configuration"));
+	const i = t.indexOf("{", t.indexOf("## Worker Configuration"));
 	const shown = JSON.parse(t.slice(i, t.indexOf("\n}\n", i) + 2));
 	assert.deepEqual(shown, {
 	    resolver: "https://cloudflare-dns.com/dns-query",
@@ -616,6 +623,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
 	    why: "x" }) as PoolResult, stats: async () => undefined }) } } });
 	t = await (await s.get("/llms.txt")).text();
 	assert.match(t, /"addresses": "\(not shown\)"/);
+	assert.match(t, /\| unknown \| ns1\.example\.org \(addresses not shown\) \|/);
 	assert.match(t, /"pool": \{\n\s+"shards": 1/);
 	assert.match(t, /address 1, shard 0: no queries yet/);
 	assert.match(t, /address 2, shard 0: no queries yet/);
@@ -746,6 +754,8 @@ test("one name, two origins: each its own addresses, consent and counts",
 	let r = await body(await post("/ns1.example.org/dns-query"));
 	assert.equal(r[3] & 0x0f, 5);
 	assert.equal(s.net.sent.length, 0);
+	assert.match(await (await s.get("/llms.txt")).text(),
+	    /ns1\.example\.org\/dns-query\{\?dns\} \| no \| /);
 	r = await body(await post("/ns2.example.com/dns-query"));
 	assert.equal(r[3] & 0x0f, 0);
 	assert.deepEqual(s.net.sent.map((x) => x.address), ["198.51.100.54"]);
@@ -762,7 +772,8 @@ test("one name, two origins: each its own addresses, consent and counts",
 	    "lookaside:doh.example.net/ns2.example.com",
 	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /stands in for 2 name servers: ns1\.example\.org, ns2\.example\.com\./);
+	assert.match(t, /stands in for these 2 name servers\./);
+	assert.match(t, /ns1\.example\.org\/dns-query\{\?dns\} \| yes \| ns1\.example\.org \(192\.0\.2\.53\) \|\n\| https:\/\/doh\.example\.net\/ns2\.example\.com\/dns-query\{\?dns\} \| yes \| ns2\.example\.com \(198\.51\.100\.54\) \|/);
 	assert.match(t, /## Origin ns1\.example\.org\n/);
 	assert.match(t, /## Origin ns2\.example\.com\n/);
 	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
