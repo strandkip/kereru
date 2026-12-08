@@ -37,6 +37,7 @@ export const FLUSH_COUNT = 100;
 /* One series' counts for one minute (or a bucket of minutes). */
 export interface Counts {
 	queries: number;	/* DoH queries taken (lookaside series) */
+	earlyData: number;	/* of those, sent as TLS 1.3 early data */
 	originQueries: number;	/* queries sent to the origin, retries too */
 	connections: number;	/* TCP connections opened to the origin */
 }
@@ -57,8 +58,8 @@ export const lookasideSeries = (host: string, key: string) =>
 export const oldLookasideSeries = (host: string) => `lookaside:${host}`;
 export const originSeries = (origin: string) => `origin:${origin}`;
 
-const zero = (): Counts => ({ queries: 0, originQueries: 0,
-    connections: 0 });
+const zero = (): Counts => ({ queries: 0, earlyData: 0,
+    originQueries: 0, connections: 0 });
 
 /*
  * What one isolate, or one pool object, has counted and not yet
@@ -81,6 +82,7 @@ export class Batch {
 			this.rows.set(key, r);
 		}
 		r.queries += c.queries ?? 0;
+		r.earlyData += c.earlyData ?? 0;
 		r.originQueries += c.originQueries ?? 0;
 		r.connections += c.connections ?? 0;
 		this.events++;
@@ -183,6 +185,7 @@ export function mergeViews(vs: View[]): View | undefined {
 
 function addTo(a: Counts, b: Counts): void {
 	a.queries += b.queries;
+	a.earlyData += b.earlyData;
 	a.originQueries += b.originQueries;
 	a.connections += b.connections;
 }
@@ -199,13 +202,14 @@ const hhmm = (minute: number) => new Date(minute * 60_000).toISOString()
 /* The view as plain text, for /llms.txt: totals, then hourly rows. */
 export function viewText(v: View): string[] {
 	const out = v.totals.map((t) => `In ${t.label}: ${t.lookaside.queries} ` +
-	    `queries received over DoH; ${t.origin.originQueries} sent to ` +
+	    `queries received over DoH, ${t.lookaside.earlyData} of them as ` +
+	    `0-RTT early data; ${t.origin.originQueries} sent to ` +
 	    `the origin over ${t.origin.connections} connections, ` +
 	    `${perConnection(t.origin)} ` +
 	    "per connection.");
 	const per = Math.max(1, Math.round(60 / v.step));
-	const lines = ["Hour ending (UTC)  queries  to origin  connections  " +
-	    "per connection"];
+	const lines = ["Hour ending (UTC)  queries  early data  to origin  " +
+	    "connections  per connection"];
 	for (let i = per - 1; i < v.lookaside.length; i += per) {
 		const la = zero(), or = zero();
 		for (let j = i - per + 1; j <= i; j++) {
@@ -214,7 +218,8 @@ export function viewText(v: View): string[] {
 		}
 		const end = v.now - (v.lookaside.length - 1 - i) * v.step;
 		lines.push(`${hhmm(end).padEnd(17)}  ${String(la.queries)
-		    .padStart(7)}  ${String(or.originQueries).padStart(9)}  ` +
+		    .padStart(7)}  ${String(la.earlyData).padStart(10)}  ` +
+		    `${String(or.originQueries).padStart(9)}  ` +
 		    `${String(or.connections).padStart(11)}  ` +
 		    `${perConnection(or).padStart(14)}`);
 	}

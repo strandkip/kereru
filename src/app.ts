@@ -24,8 +24,8 @@
  * /llms.txt, and the limits.
  */
 
-import { type Config, ConfigError, DOH_SUFFIX, type Lookaside,
-    parseConfig } from
+import { type Config, ConfigError, DOH_SUFFIX, type LocationHint,
+    type Lookaside, limiterName, parseConfig, poolName } from
     "./config.ts";
 import { ConsentCache, type Shared, type Stored } from "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
@@ -64,7 +64,8 @@ export interface Env {
 	};
 	POOLS?: {
 		idFromName(name: string): unknown;
-		get(id: unknown): { query(address: string, port: number,
+		get(id: unknown, o?: { locationHint?: string }): {
+		    query(address: string, port: number,
 		    q: Uint8Array, o: PoolCall): Promise<PoolResult>;
 		    stats(): Promise<PoolStats | undefined> };
 	};
@@ -76,7 +77,8 @@ export interface Env {
 	};
 	ORIGINS?: {
 		idFromName(name: string): unknown;
-		get(id: unknown): { lease(want: number, perSecond: number):
+		get(id: unknown, o?: { locationHint?: string }): {
+		    lease(want: number, perSecond: number):
 		    Promise<Lease> };
 	};
 }
@@ -84,6 +86,7 @@ export interface Env {
 /* What the front Worker tells a pool object with each query. */
 export interface PoolCall {
 	origin: string;
+	locationHint?: LocationHint;	/* for the origin's limiter */
 	connectionsPerSecond: number;
 	sessions: number;
 	perSession: number;
@@ -112,9 +115,9 @@ function send(env: Env, st: State, t: Transport, la: Lookaside,
 		const shard = t.random16() % p.shards;
 		let r: PoolResult;
 		try {
-			r = await pools.get(pools.idFromName(`pool:${a.address}:` +
-			    `${a.port}:${shard}`)).query(a.address, a.port, q, {
-			    origin: la.origin,
+			r = await pools.get(pools.idFromName(poolName(la, a, shard)),
+			    hintFor(la.locationHint)).query(a.address, a.port, q, {
+			    origin: la.origin, ...hintFor(la.locationHint),
 			    connectionsPerSecond: la.connectionsPerSecond,
 			    sessions: p.sessions, perSession: p.perSession });
 		} catch {
@@ -240,12 +243,12 @@ async function admitted(env: Env, st: State, now: number):
 }
 
 async function answer(env: Env, st: State, t: Transport, la: Lookaside,
-    query: Uint8Array): Promise<Response> {
+    query: Uint8Array, early: boolean): Promise<Response> {
 	const cfg = st.config;
 	if (cfg === undefined)
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
 	st.history.add(lookasideSeries(la.host, la.key), t.now(),
-	    { queries: 1 });
+	    { queries: 1, earlyData: early ? 1 : 0 });
 	if (!(await admitted(env, st, t.now())))
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
 		    code: EDE_NETWORK_ERROR,
@@ -269,7 +272,8 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 	const o = env.ORIGINS;
 	const admit = o === undefined ? undefined : () => st.tokens.take(
 	    la.origin, la.connectionsPerSecond, t.now(), (origin, want, limit) =>
-	    o.get(o.idFromName(origin)).lease(want, limit));
+	    o.get(o.idFromName(limiterName(origin, la.locationHint)),
+	    hintFor(la.locationHint)).lease(want, limit));
 	const out = stripHopByHop(query);
 	let got: Uint8Array;
 	try {
@@ -297,6 +301,10 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 }
 
 const POOLS_SHOWN = 24;
+
+/* A Durable Object's location hint, as get() takes it. */
+export const hintFor = (h?: LocationHint) =>
+    h === undefined ? undefined : { locationHint: h };
 
 /* The Consent object, which shares verdicts between isolates. */
 function shared(env: Env): Shared | undefined {
@@ -343,10 +351,11 @@ async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
 			if (budget.n <= 0)
 				return;
 			budget.n--;
-			const id = `pool:${a.address}:${a.port}:${shard}`;
+			const id = poolName(la, a, shard);
 			const name = la.hideAddresses ? `address ${i + 1}, shard ` +
 			    `${shard}` : `${a.address}:${a.port}:${shard}`;
-			out.push(pools.get(pools.idFromName(id)).stats()
+			out.push(pools.get(pools.idFromName(id),
+			    hintFor(la.locationHint)).stats()
 			    .then((stats) => ({ name, stats: stats ?? null }),
 			    () => ({ name, stats: null })));
 		}
@@ -445,7 +454,12 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 		}
 		if (r === undefined)
 			return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
-		return answer(env, st, t, r, query);
+		/*
+		 * Cloudflare marks a request that came as TLS 1.3 early data
+		 * (0-RTT), which it accepts for GET only.
+		 */
+		return answer(env, st, t, r, query,
+		    req.headers.get("early-data") === "1");
 	}
 	if (url.pathname !== "/" && url.pathname !== "/llms.txt")
 		return text(404, "not found; see / for what this is");

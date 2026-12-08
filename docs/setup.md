@@ -64,6 +64,14 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    Each lookaside's front page shows its configuration, defaults
    filled in; `"hideAddresses": true` in an origin leaves its
    addresses off it, for an origin whose addresses are not public.
+   `"locationHint"` in an origin places its pool objects and its
+   connection limiter in one of Cloudflare's regions, ideally the one
+   the origin is in: `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`,
+   `apac-ne`, `apac-se`, `oc`, `afr` or `me` (`weur` for Amsterdam).
+   Without it, each object is made near whichever request first needs
+   it. An origin listed under two names takes the same hint under
+   both. Objects never move, so the hint is part of their names:
+   changing it makes new objects, empty, and leaves the old ones idle.
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).

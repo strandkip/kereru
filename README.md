@@ -66,7 +66,8 @@ The origin's own edns-tcp-keepalive timeout, which kereru asks for,
 decides how long an idle session stays open. If a pool object cannot
 be reached, the query gets a connection of its own. The front page
 then shows each pool object's counts: sessions open, opened, queries
-sent, and why sessions closed.
+sent, and why sessions closed. `locationHint` on an origin makes its
+pool objects in the Cloudflare region named, near the origin.
 
 ## Experiments
 
@@ -84,7 +85,7 @@ limiter counts queries per client address for a minute, and counters
 in memory total the service's queries per hour and each origin's
 connections per second, and pool objects count their connections and
 the queries on them. For the front page's graphs, one object stores
-totals per minute for a week: queries taken, and queries sent to the
+totals per minute for a week: queries taken, how many came as 0-RTT early data, and queries sent to the
 origin with the connections they went over. No client addresses and
 no names asked about are kept anywhere. Cloudflare keeps its own aggregate request
 counts for the service, which kereru cannot switch off.

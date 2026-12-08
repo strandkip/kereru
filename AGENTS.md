@@ -89,7 +89,6 @@ flags, RCODEs, EDNS and padding right to the RFC.
 
 ## Not built yet
 
-- A location hint for pool objects, to place them near the origin.
 - Comparing configured origin addresses with the live A and AAAA
   records (`make check-config` only checks the file today).
 

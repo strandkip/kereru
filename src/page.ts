@@ -223,7 +223,8 @@ function originSection(o: OriginAbout): Section {
 		...(o.history === undefined ?
 		    ["No counts over time are available just now."] : [
 		    "Activity: totals per minute, kept for a week, of queries " +
-		    "received over DoH and of queries sent to the origin with the " +
+		    "received over DoH, of those that came as TLS 1.3 early data " +
+		    "(0-RTT), and of queries sent to the origin with the " +
 		    "TCP " +
 		    "connections they went over. No client addresses and no " +
 		    "names asked about are kept. An instance of the Worker may " +
