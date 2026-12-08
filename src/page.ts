@@ -204,7 +204,8 @@ function serverStatus(a: About): Section {
 
 function originSection(o: OriginAbout): Section {
 	const la = o.lookaside;
-	return { heading: la.key, id: anchor(la), level: 3, collapsed: true,
+	return { heading: `Origin server ${la.key}`, id: anchor(la), level: 3,
+	    collapsed: true,
 	    charts: o.history, paras: [
 		`DoH URL template: https://${la.host}${la.dohpath}`,
 		"The record that gives consent:",
@@ -259,12 +260,13 @@ function sections(a: About): Section[] {
 		    `${a.host} is not a lookaside name, so DoH queries sent here ` +
 		    "get 421 Misdirected Request."] }, ...tail(a)];
 	const out: Section[] = [serverStatus(a), what,
-	    { heading: "Detailed Origin Server Information", paras: [] },
-	    ...(a.origins ?? []).map(originSection)];
-	out.push({ heading: "Server Configuration", collapsed: true, paras: [
+	    { heading: "More Information", paras: [] },
+	    { heading: "Server Configuration", level: 3, collapsed: true,
+	    paras: [
 		"As this server read it, with defaults filled in:",
 		configJson(a) ?? "",
-	] });
+	    ] },
+	    ...(a.origins ?? []).map(originSection)];
 	if (h.experiments.length > 0)
 		out.push({ heading: "Experiments", paras: [
 			"Switched on for this lookaside: " +

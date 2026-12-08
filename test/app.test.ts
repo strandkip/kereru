@@ -457,8 +457,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
 	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org<\/a> \(192\.0\.2\.53, /);
 	/* Each origin and the configuration fold away, with no script. */
-	assert.match(html, /<h2>Detailed Origin Server Information<\/h2>\n+<details id="origin-ns1\.example\.org">\n<summary><h3>ns1\.example\.org<\/h3><\/summary>\n/);
-	assert.match(html, /<details>\n<summary><h2>Server Configuration<\/h2><\/summary>\n[^]*<pre>\{/);
+	assert.match(html, /<h2>More Information<\/h2>\n+<details>\n<summary><h3>Server Configuration<\/h3><\/summary>\n[^]*<pre>\{[^]*<\/details>\n<details id="origin-ns1\.example\.org">\n<summary><h3>Origin server ns1\.example\.org<\/h3><\/summary>\n/);
 	assert.doesNotMatch(html, /<details open/);
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
 	assert.match(other, /is not a lookaside name/);
@@ -606,7 +605,7 @@ test("the pages show the lookaside's configuration, addresses unless " +
     "hidden", async () => {
 	let s = setup();
 	let t = await (await s.get("/llms.txt")).text();
-	const i = t.indexOf("{", t.indexOf("## Server Configuration"));
+	const i = t.indexOf("{", t.indexOf("### Server Configuration"));
 	const shown = JSON.parse(t.slice(i, t.indexOf("\n}\n", i) + 2));
 	assert.deepEqual(shown, {
 	    resolver: "https://cloudflare-dns.com/dns-query",
@@ -782,7 +781,7 @@ test("one name, two origins: each its own addresses, consent and counts",
 	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
 	const t = await (await s.get("/llms.txt")).text();
 	assert.match(t, /ns1\.example\.org\/dns-query\{\?dns\} \| yes \| ns1\.example\.org \(192\.0\.2\.53\) \|\n\| https:\/\/doh\.example\.net\/ns2\.example\.com\/dns-query\{\?dns\} \| yes \| ns2\.example\.com \(198\.51\.100\.54\) \|/);
-	assert.match(t, /\n## Detailed Origin Server Information\n\n### ns1\.example\.org\n[^]*\n### ns2\.example\.com\n/);
+	assert.match(t, /\n## More Information\n\n### Server Configuration\n[^]*\n### Origin server ns1\.example\.org\n[^]*\n### Origin server ns2\.example\.com\n/);
 	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
 	assert.equal(t.match(/That record is found/g)?.length, 2);
 	assert.deepEqual(t.match(/In the last day: \d+ queries received over DoH; \d+ sent/g),
