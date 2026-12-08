@@ -279,8 +279,11 @@ function tail(a: About): Section[] {
 	return out.map(([heading, paras]) => ({ heading, paras }));
 }
 
+/* kereru is the software; the host is the server it is running as. */
+const title = (a: About) => `kereru running as ${a.host}`;
+
 export function aboutText(a: About): string {
-	const lines = [`kereru ${VERSION}`, ""];
+	const lines = [`# ${title(a)}`, "", `kereru ${VERSION}`, ""];
 	for (const { heading, paras, table } of sections(a)) {
 		lines.push(`## ${heading}`, "");
 		if (table !== undefined)
@@ -325,7 +328,7 @@ export function aboutHtml(a: About): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kereru: ${esc(a.host)}</title>
+<title>${esc(title(a))}</title>
 <link rel="alternate" type="text/plain" href="/llms.txt">
 <style>
 :root { color-scheme: light dark; }
@@ -345,7 +348,7 @@ footer { margin-top: 2rem; font-size: 0.85rem; opacity: 0.7; }
 </style>
 </head>
 <body>
-<h1>kereru</h1>
+<h1>${esc(title(a))}</h1>
 ${body}
 <footer>kereru ${VERSION}. <a href="${REPOSITORY}">Source</a>.</footer>
 </body>

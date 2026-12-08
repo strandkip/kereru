@@ -431,7 +431,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const { get, post } = setup();
 	const t = await (await get("/")).text();
 	/* Server Status comes first, with a row for the origin. */
-	assert.match(t, /^kereru [0-9.]+\n\n## Server Status\n\n\| DoH URL template \| Origin Consent \| Origin server \|\n\| --- \| --- \| --- \|\n\| https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\} \| unknown \| ns1\.example\.org \(192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\) \|\n/);
+	assert.match(t, /^# kereru running as doh\.example\.net\n\nkereru [0-9.]+\n\n## Server Status\n\n\| DoH URL template \| Origin Consent \| Origin server \|\n\| --- \| --- \| --- \|\n\| https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\} \| unknown \| ns1\.example\.org \(192\.0\.2\.53, 198\.51\.100\.53, 203\.0\.113\.53\) \|\n/);
 	assert.match(t, /stands in for this name server\./);
 	assert.match(t, /_dns\.ns1\.example\.org\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns1\.example\.org\/dns-query\{\?dns\}/);
 	assert.match(t, /DoH URL template: https:\/\/doh\.example\.net\/ns1\.example\.org\/dns-query\{\?dns\}/);
@@ -449,7 +449,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	const html = await h.text();
 	assert.doesNotMatch(html, /<script/i);
 	assert.match(html, /<pre>_dns\.ns1/);
-	assert.match(html, /<h1>kereru<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
+	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
 	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org \(192\.0\.2\.53/);
 	assert.match(html, /<h2 id="origin-ns1\.example\.org">Origin ns1\.example\.org<\/h2>/);
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
