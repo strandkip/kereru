@@ -438,6 +438,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	assert.match(t, /not checked yet/);
 	assert.match(t, /github\.com\/strandkip\/kereru/);
 	assert.match(t, /\n## Software\n/);
+	assert.match(t, /\n## Data Retention\n/);
 	assert.match(t, /maintained in \[GitHub\]\(https:\/\/github\.com\/strandkip\/kereru\)\./);
 	assert.match(t, /hostmaster@example\.org/);
 	await post(msg({}));
@@ -695,6 +696,7 @@ test("counts go to History in batches, after the response", async () => {
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	assert.match(h, /<svg viewBox/);
+	assert.match(h, /<figcaption>Queries received over DoH, per 10 minutes, over the last day \(UTC\)<\/figcaption>/);
 	assert.doesNotMatch(h, /<script/i);
 	/* Nothing in History names a client or a query. */
 	assert.doesNotMatch(JSON.stringify(stored), /www\.example\.org|192\.0\.2/);

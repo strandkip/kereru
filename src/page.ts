@@ -264,7 +264,7 @@ function sections(a: About): Section[] {
 /* The sections every page ends with. */
 function tail(a: About): Section[] {
 	const out: [string, string[]][] = [];
-	out.push(["What it keeps", [
+	out.push(["Data Retention", [
 		"Nothing: no queries, answers or addresses are logged or " +
 		"stored. A rate limiter counts queries per client address for a " +
 		"minute, a counter totals queries per hour, and pool objects " +

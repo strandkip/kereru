@@ -220,7 +220,7 @@ export function viewCharts(v: View): string {
 	const labels = v.lookaside.map((_, i) =>
 	    hhmm(v.now - (v.lookaside.length - 1 - i) * v.step));
 	const q = bars(v.lookaside.map((c) => c.queries), labels,
-	    `Queries taken, per ${v.step} minutes, over the last day (UTC)`,
+	    `Queries received over DoH, per ${v.step} minutes, over the last day (UTC)`,
 	    "queries");
 	const pc = bars(v.origin.map((c) => c.connections === 0 ? null :
 	    Math.round(c.originQueries / c.connections * 10) / 10), labels,
