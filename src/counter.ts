@@ -188,16 +188,20 @@ export class History extends DurableObject<Env> {
 		}
 	}
 
-	async view(lookaside: string, origin: string): Promise<View> {
+	async view(lookaside: string | string[], origin: string):
+	    Promise<View> {
 		const now = Math.floor(Date.now() / 60_000);
+		const las = (typeof lookaside === "string" ? [lookaside] :
+		    lookaside).slice(0, 4);
+		const marks = [...las, origin].map(() => "?").join(", ");
 		const rows = this.ctx.storage.sql.exec<{ series: string;
 		    minute: number; queries: number; origin_queries: number;
 		    connections: number }>("SELECT series, minute, queries, " +
 		    "origin_queries, connections FROM counts WHERE series IN " +
-		    "(?, ?) AND minute > ?", lookaside, origin,
+		    `(${marks}) AND minute > ?`, ...las, origin,
 		    now - HISTORY_DAYS * 1440).toArray().map((r) => ({
 		    series: r.series, minute: r.minute, queries: r.queries,
 		    originQueries: r.origin_queries, connections: r.connections }));
-		return view(rows, lookaside, origin, now);
+		return view(rows, las, origin, now);
 	}
 }

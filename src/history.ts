@@ -48,6 +48,13 @@ export interface Row extends Counts {
 
 export const lookasideSeries = (host: string, key: string) =>
     `lookaside:${host}/${key}`;
+/*
+ * The name before origins were named in the path (8 December 2026).
+ * A name with one origin reads its rows too, so that queries received
+ * and queries sent cover the same time. Remove once they have been
+ * pruned, after 15 December 2026.
+ */
+export const oldLookasideSeries = (host: string) => `lookaside:${host}`;
 export const originSeries = (origin: string) => `origin:${origin}`;
 
 const zero = (): Counts => ({ queries: 0, originQueries: 0,
@@ -115,8 +122,9 @@ export interface View {
  * minutes, ending with the current minute, and totals for the last
  * hour, day and week. Rows outside the week are ignored.
  */
-export function view(rows: Row[], lookaside: string, origin: string,
-    nowMinute: number, step = 10): View {
+export function view(rows: Row[], lookaside: string | string[],
+    origin: string, nowMinute: number, step = 10): View {
+	const las = typeof lookaside === "string" ? [lookaside] : lookaside;
 	const n = Math.ceil(1440 / step);
 	const first = nowMinute - n * step + 1;
 	const la: Counts[] = Array.from({ length: n }, zero);
@@ -129,7 +137,7 @@ export function view(rows: Row[], lookaside: string, origin: string,
 		const age = nowMinute - r.minute;
 		if (age < 0 || age >= HISTORY_DAYS * 1440)
 			continue;
-		const which = r.series === lookaside ? "lookaside" :
+		const which = las.includes(r.series) ? "lookaside" :
 		    r.series === origin ? "origin" : undefined;
 		if (which === undefined)
 			continue;

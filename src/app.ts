@@ -36,8 +36,8 @@ import { type Lease, Tokens } from "./lease.ts";
 import { type Admit, OriginError, RateLimited, type Send, forward,
     perQuery } from "./origin.ts";
 import type { Failure, PoolStats } from "./pool.ts";
-import { Batch, type Row, type View, lookasideSeries, originSeries } from
-    "./history.ts";
+import { Batch, type Row, type View, lookasideSeries, oldLookasideSeries,
+    originSeries } from "./history.ts";
 import { type PoolSummary, aboutHtml, aboutText, wantsHtml } from
     "./page.ts";
 import type { Transport } from "./transport.ts";
@@ -59,7 +59,8 @@ export interface Env {
 	HISTORY?: {
 		idFromName(name: string): unknown;
 		get(id: unknown): { add(rows: Row[]): Promise<void>;
-		    view(lookaside: string, origin: string): Promise<View> };
+		    view(lookaside: string | string[], origin: string):
+		    Promise<View> };
 	};
 	POOLS?: {
 		idFromName(name: string): unknown;
@@ -292,13 +293,16 @@ async function answer(env: Env, st: State, t: Transport, la: Lookaside,
 const POOLS_SHOWN = 24;
 
 /* The counts over time, for the front page, if History answers. */
-async function history(env: Env, la: Lookaside): Promise<View | undefined> {
+async function history(env: Env, la: Lookaside, only: boolean):
+    Promise<View | undefined> {
 	const h = env.HISTORY;
 	if (h === undefined)
 		return undefined;
+	const series = lookasideSeries(la.host, la.key);
 	try {
-		return await h.get(h.idFromName("history")).view(
-		    lookasideSeries(la.host, la.key), originSeries(la.origin));
+		return await h.get(h.idFromName("history")).view(only ?
+		    [series, oldLookasideSeries(la.host)] : series,
+		    originSeries(la.origin));
 	} catch {
 		return undefined;
 	}
@@ -438,7 +442,7 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 	    [...h.origins.values()].map(async (la) => ({ lookaside: la,
 	    consent: st.consent.last(la),
 	    pools: await poolStats(env, la, budget),
-	    history: await history(env, la) })));
+	    history: await history(env, la, h.origins.size === 1) })));
 	const about = { host, lookaside: h, origins,
 	    contact: st.config?.contact ?? "jabley@strandkip.nl",
 	    broken: st.broken, why: st.why, resolver: st.config?.resolver };

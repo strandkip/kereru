@@ -810,3 +810,34 @@ test("the front page asks at most 24 pool objects, over all origins",
 	assert.match(t, /198\.51\.100\.54:53:7: no queries yet/);
 	assert.doesNotMatch(t, /198\.51\.100\.54:53:8:/);
 });
+
+test("a name with one origin counts the rows stored under its old name",
+    async () => {
+	const minute = (s: { net: FakeNet }) => Math.floor(s.net.clock / 60_000);
+	const run = async (config?: string) => {
+		const stored: Row[] = [];
+		const HISTORY: Env["HISTORY"] = {
+			idFromName: (n: string) => n,
+			get: () => ({
+				add: async (rows: Row[]) => { stored.push(...rows); },
+				view: async (la: string | string[], or: string) =>
+				    view(stored, la, or, minute(s)),
+			}),
+		};
+		const s = setup({ config, env: { HISTORY } });
+		/* Counted before 8 December 2026, under the name alone. */
+		stored.push({ series: "lookaside:doh.example.net",
+		    minute: minute(s) - 120, queries: 40, originQueries: 0,
+		    connections: 0 }, { series: "origin:ns1.example.org.",
+		    minute: minute(s) - 120, queries: 0, originQueries: 40,
+		    connections: 20 });
+		return (await s.get("/llms.txt")).text();
+	};
+	assert.match(await run(), /In the last day: 40 queries received over DoH; 40 sent to the origin over 20 connections, 2 per connection\./);
+	/* With two origins, the old rows cannot be split between them. */
+	const two = JSON.stringify({ lookaside: { [HOST]: { origins: {
+	    "ns1.example.org": { addresses: ["192.0.2.53"] },
+	    "ns2.example.com": { addresses: ["198.51.100.54"] } } } },
+	    contact: "hostmaster@example.org" });
+	assert.match(await run(two), /In the last day: 0 queries received over DoH; 40 sent/);
+});
