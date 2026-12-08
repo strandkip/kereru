@@ -450,7 +450,7 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	assert.doesNotMatch(html, /<script/i);
 	assert.match(html, /<pre>_dns\.ns1/);
 	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
-	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org \(192\.0\.2\.53/);
+	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org<\/a> \(192\.0\.2\.53, /);
 	assert.match(html, /<h2 id="origin-ns1\.example\.org">Origin ns1\.example\.org<\/h2>/);
 	const other = await (await get("/", {}, "kereru.example.workers.dev")).text();
 	assert.match(other, /is not a lookaside name/);

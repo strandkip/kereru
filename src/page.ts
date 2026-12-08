@@ -151,7 +151,8 @@ interface Section {
 
 interface Table {
 	head: string[];
-	rows: { cells: string[]; link?: string }[];
+	/* The link covers the start of its cell: linkText, or all of it. */
+	rows: { cells: string[]; link?: string; linkText?: string }[];
 	linkColumn: number;
 }
 
@@ -176,6 +177,7 @@ function serverStatus(a: About, h: Host): Section {
 	return { heading: "Server Status", table: { linkColumn: 2,
 	    head: ["DoH URL template", "Origin Consent", "Origin server"],
 	    rows: (a.origins ?? []).map((o) => ({ link: anchor(o.lookaside),
+	    linkText: o.lookaside.key,
 	    cells: [`https://${a.host}${o.lookaside.dohpath}`,
 	    consentWord(o.consent), originServer(o.lookaside)] })) }, paras: [
 		`${a.host} stands in for ${n === 1 ? "this name server" :
@@ -302,13 +304,14 @@ function textTable(t: Table): string[] {
 }
 
 function htmlTable(t: Table): string {
-	const cell = (c: string, i: number, link?: string) =>
-	    `<td>${i === t.linkColumn && link !== undefined ?
-	    `<a href="#${esc(link)}">${esc(c)}</a>` : esc(c)}</td>`;
+	const cell = (c: string, i: number, link?: string, text = c) =>
+	    `<td>${i === t.linkColumn && link !== undefined &&
+	    c.startsWith(text) ? `<a href="#${esc(link)}">${esc(text)}</a>` +
+	    esc(c.slice(text.length)) : esc(c)}</td>`;
 	return "<table>\n<thead><tr>" + t.head.map((h) =>
 	    `<th>${esc(h)}</th>`).join("") + "</tr></thead>\n<tbody>\n" +
 	    t.rows.map((r) => "<tr>" + r.cells.map((c, i) =>
-	    cell(c, i, r.link)).join("") + "</tr>").join("\n") +
+	    cell(c, i, r.link, r.linkText)).join("") + "</tr>").join("\n") +
 	    "\n</tbody>\n</table>\n";
 }
 
