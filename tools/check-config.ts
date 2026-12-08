@@ -35,11 +35,13 @@ if (file === undefined) {
 }
 try {
 	const c = parseConfig(readFileSync(file, "utf8"));
-	for (const la of c.lookaside.values())
-		process.stdout.write(`${la.host}: stands in for ${la.origin} at ` +
-		    la.addresses.map((a) => a.address.includes(":") ?
-		    `[${a.address}]:${a.port}` : `${a.address}:${a.port}`)
-		    .join(", ") + "\n");
+	for (const h of c.lookaside.values())
+		for (const la of h.origins.values())
+			process.stdout.write(`https://${la.host}${la.dohpath}: ` +
+			    `stands in for ${la.origin} at ` +
+			    la.addresses.map((a) => a.address.includes(":") ?
+			    `[${a.address}]:${a.port}` : `${a.address}:${a.port}`)
+			    .join(", ") + "\n");
 } catch (e) {
 	process.stderr.write(`${file}: ${(e as Error).message}\n`);
 	process.exit(1);

@@ -20,11 +20,11 @@
  */
 
 /*
- * HTTP: DoH at /dns-query (RFC 8484), the description everywhere else,
- * and the limits.
+ * HTTP: DoH at /ORIGIN/dns-query (RFC 8484), the description at / and
+ * /llms.txt, and the limits.
  */
 
-import { type Config, DOH_PATH, type Lookaside, parseConfig } from
+import { type Config, DOH_SUFFIX, type Lookaside, parseConfig } from
     "./config.ts";
 import { ConsentCache } from "./consent.ts";
 import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
@@ -209,15 +209,13 @@ async function admitted(env: Env, st: State, now: number):
 	}
 }
 
-async function answer(env: Env, st: State, t: Transport, host: string,
+async function answer(env: Env, st: State, t: Transport, la: Lookaside,
     query: Uint8Array): Promise<Response> {
 	const cfg = st.config;
 	if (cfg === undefined)
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
-	const la = cfg.lookaside.get(host);
-	if (la === undefined)
-		return text(421, `${host} is not a lookaside name here`);
-	st.history.add(lookasideSeries(host), t.now(), { queries: 1 });
+	st.history.add(lookasideSeries(la.host, la.key), t.now(),
+	    { queries: 1 });
 	if (!(await admitted(env, st, t.now())))
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
 		    code: EDE_NETWORK_ERROR,
@@ -277,7 +275,7 @@ async function history(env: Env, la: Lookaside): Promise<View | undefined> {
 		return undefined;
 	try {
 		return await h.get(h.idFromName("history")).view(
-		    lookasideSeries(la.host), originSeries(la.origin));
+		    lookasideSeries(la.host, la.key), originSeries(la.origin));
 	} catch {
 		return undefined;
 	}
@@ -287,7 +285,7 @@ async function history(env: Env, la: Lookaside): Promise<View | undefined> {
  * Each pool object's counts, for the front page, one per address and
  * shard; null where an object could not be reached.
  */
-async function poolStats(env: Env, la: Lookaside):
+async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
     Promise<PoolSummary[] | undefined> {
 	const pools = env.POOLS;
 	const p = la.pool;
@@ -296,9 +294,13 @@ async function poolStats(env: Env, la: Lookaside):
 	const out: Promise<PoolSummary>[] = [];
 	la.addresses.forEach((a, i) => {
 		for (let shard = 0; shard < p.shards; shard++) {
-			/* Within the Worker's subrequest limit (wrangler.jsonc). */
-			if (out.length >= POOLS_SHOWN)
+			/*
+			 * Within the Worker's subrequest limit (wrangler.jsonc),
+			 * for all of the page's origins together.
+			 */
+			if (budget.n <= 0)
 				return;
+			budget.n--;
 			const id = `pool:${a.address}:${a.port}:${shard}`;
 			const name = la.hideAddresses ? `address ${i + 1}, shard ` +
 			    `${shard}` : `${a.address}:${a.port}:${shard}`;
@@ -329,13 +331,39 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	}
 }
 
+/*
+ * Which origin a DoH path is for: /KEY/dns-query, KEY the origin in
+ * lowercase without its final dot. A Response if there is none;
+ * undefined if the configuration is broken, so that the query gets
+ * SERVFAIL, as every query does then.
+ */
+function route(st: State, host: string, path: string):
+    Lookaside | Response | undefined {
+	if (st.config === undefined)
+		return undefined;
+	const h = st.config.lookaside.get(host);
+	if (h === undefined)
+		return text(421, `${host} is not a lookaside name here`);
+	const m = /^\/([^/]+)\/dns-query$/.exec(path);
+	const la = m === null ? undefined : h.origins.get(m[1].toLowerCase()
+	    .replace(/\.$/, ""));
+	if (la !== undefined)
+		return la;
+	return text(404, "DoH URLs here name the origin: " +
+	    [...h.origins.values()].map((o) => `https://${host}` +
+	    `${o.dohpath}`).join(", ") + "; see / for what this is");
+}
+
 async function respond(req: Request, env: Env, t: Transport, st: State):
     Promise<Response> {
 	st.load(env);
 	const url = new URL(req.url);
 	const host = url.hostname.toLowerCase();
-	if (url.pathname === DOH_PATH) {
-		const ex = st.config?.lookaside.get(host)?.experiments ?? [];
+	if (url.pathname.endsWith(DOH_SUFFIX)) {
+		const r = route(st, host, url.pathname);
+		if (r instanceof Response)
+			return r;
+		const ex = r?.experiments ?? [];
 		const only = ex.includes("post-only") ? "POST" :
 		    ex.includes("get-only") ? "GET" : undefined;
 		if (only !== undefined && req.method !== only &&
@@ -373,19 +401,24 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 				return text(429, "rate limit exceeded; try again in a " +
 				    "minute", { "retry-after": "60" });
 		}
-		return answer(env, st, t, host, query);
+		if (r === undefined)
+			return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
+		return answer(env, st, t, r, query);
 	}
 	if (url.pathname !== "/" && url.pathname !== "/llms.txt")
 		return text(404, "not found; see / for what this is");
 	if (req.method !== "GET" && req.method !== "HEAD")
 		return text(405, "use GET", { allow: "GET, HEAD" });
-	const la = st.config?.lookaside.get(host);
-	const about = { host, lookaside: la, contact: st.config?.contact ??
-	    "jabley@strandkip.nl", broken: st.broken,
-	    consent: la === undefined ? undefined : st.consent.last(host),
-	    pools: la === undefined ? undefined : await poolStats(env, la),
-	    history: la === undefined ? undefined : await history(env, la),
-	    resolver: st.config?.resolver };
+	const h = st.config?.lookaside.get(host);
+	const budget = { n: POOLS_SHOWN };
+	const origins = h === undefined ? undefined : await Promise.all(
+	    [...h.origins.values()].map(async (la) => ({ lookaside: la,
+	    consent: st.consent.last(la),
+	    pools: await poolStats(env, la, budget),
+	    history: await history(env, la) })));
+	const about = { host, lookaside: h, origins,
+	    contact: st.config?.contact ?? "jabley@strandkip.nl",
+	    broken: st.broken, resolver: st.config?.resolver };
 	const html = url.pathname === "/" && wantsHtml(req.headers.get("accept"));
 	const headers: Record<string, string> = {
 		"content-type": html ? "text/html; charset=utf-8" :

@@ -27,8 +27,11 @@ import { Tokens, Window, batchFor } from "../src/lease.ts";
 const good = {
 	lookaside: {
 		"Doh.Example.net": {
-			origin: "ns1.example.org",
-			addresses: ["192.0.2.53", "[2001:db8::53]:5353"],
+			origins: {
+				"NS1.example.org.": {
+					addresses: ["192.0.2.53", "[2001:db8::53]:5353"],
+				},
+			},
 		},
 	},
 	contact: "hostmaster@example.org",
@@ -39,12 +42,18 @@ test("a good configuration parses, with defaults filled in", () => {
 	/* A JSON variable arrives already parsed. */
 	assert.deepEqual(parseConfig(JSON.parse(JSON.stringify(good))), c);
 	assert.equal(c.resolver, "https://cloudflare-dns.com/dns-query");
-	const la = c.lookaside.get("doh.example.net");
+	const h = c.lookaside.get("doh.example.net");
+	assert.ok(h !== undefined);
+	assert.deepEqual([...h.origins.keys()], ["ns1.example.org"]);
+	assert.deepEqual(h.experiments, []);
+	const la = h.origins.get("ns1.example.org");
 	assert.ok(la !== undefined);
+	assert.equal(la.host, "doh.example.net");
+	assert.equal(la.key, "ns1.example.org");
 	assert.equal(la.origin, "ns1.example.org.");
 	assert.deepEqual(la.addresses, [{ address: "192.0.2.53", port: 53 },
 	    { address: "2001:db8::53", port: 5353 }]);
-	assert.equal(la.dohpath, "/dns-query{?dns}");
+	assert.equal(la.dohpath, "/ns1.example.org/dns-query{?dns}");
 	assert.equal(la.requireValidation, false);
 	assert.equal(la.connectionsPerSecond, 100);
 	assert.equal(la.pool, undefined);
@@ -58,8 +67,12 @@ test("experiments: known ones only, once each, not both methods", () => {
 		j.lookaside["Doh.Example.net"].experiments = ex;
 		return () => parseConfig(JSON.stringify(j));
 	};
-	assert.deepEqual(with_(["no-store", "post-only"])().lookaside
-	    .get("doh.example.net")?.experiments, ["no-store", "post-only"]);
+	const h = with_(["no-store", "post-only"])().lookaside
+	    .get("doh.example.net");
+	assert.deepEqual(h?.experiments, ["no-store", "post-only"]);
+	/* Each origin carries its host's. */
+	assert.deepEqual(h?.origins.get("ns1.example.org")?.experiments,
+	    ["no-store", "post-only"]);
 	const bad = (ex: unknown, why: RegExp) => assert.throws(with_(ex),
 	    (e: unknown) => e instanceof ConfigError && why.test(e.message));
 	bad("no-store", /experiments must be a list/);
@@ -68,18 +81,22 @@ test("experiments: known ones only, once each, not both methods", () => {
 	bad(["post-only", "get-only"], /refuse every query/);
 });
 
+const O = (j: any) => j.lookaside["Doh.Example.net"].origins[
+    "NS1.example.org."];
+const parsedOrigin = (j: unknown) => parseConfig(JSON.stringify(j))
+    .lookaside.get("doh.example.net")?.origins.get("ns1.example.org");
+
 test("a pool is off unless asked for, with defaults for what is not " +
     "given", () => {
 	const j = JSON.parse(JSON.stringify(good));
-	j.lookaside["Doh.Example.net"].pool = {};
-	let la = parseConfig(JSON.stringify(j)).lookaside.get("doh.example.net");
-	assert.deepEqual(la?.pool, { shards: 1, sessions: 4, perSession: 32 });
-	j.lookaside["Doh.Example.net"].pool = { shards: 16, sessions: 1,
-	    perSession: 256 };
-	la = parseConfig(JSON.stringify(j)).lookaside.get("doh.example.net");
-	assert.deepEqual(la?.pool, { shards: 16, sessions: 1, perSession: 256 });
+	O(j).pool = {};
+	assert.deepEqual(parsedOrigin(j)?.pool,
+	    { shards: 1, sessions: 4, perSession: 32 });
+	O(j).pool = { shards: 16, sessions: 1, perSession: 256 };
+	assert.deepEqual(parsedOrigin(j)?.pool,
+	    { shards: 16, sessions: 1, perSession: 256 });
 	const bad = (pool: unknown, why: RegExp) => {
-		j.lookaside["Doh.Example.net"].pool = pool;
+		O(j).pool = pool;
 		assert.throws(() => parseConfig(JSON.stringify(j)),
 		    (e: unknown) => e instanceof ConfigError && why.test(e.message));
 	};
@@ -110,6 +127,28 @@ test("bad configurations are refused, with a reason", () => {
 	bad((j) => { j.extra = 1; }, /unknown key "extra"/);
 	bad((j) => { j.lookaside["Doh.Example.net"].port = 1; },
 	    /unknown key "port"/);
+	bad((j) => { O(j).port = 1; }, /unknown key "port"/);
+	/* The shape before origins were named in the path. */
+	bad((j) => { j.lookaside["Doh.Example.net"] = { origin:
+	    "ns1.example.org", addresses: ["192.0.2.53"] }; },
+	    /origins now go under "origins"/);
+	bad((j) => { j.lookaside["Doh.Example.net"].origins = {}; },
+	    /at least one origin/);
+	bad((j) => { j.lookaside["Doh.Example.net"].origins = []; },
+	    /origins must be an object/);
+	bad((j) => { j.lookaside["Doh.Example.net"].origins = { "no way": O(j) };
+	    }, /no way: not a host name/);
+	bad((j) => { j.lookaside["Doh.Example.net"].origins["ns1.example.org"] =
+	    O(j); }, /listed twice/);
+	bad((j) => { O(j).dohpath = "/dns-query{?dns}"; },
+	    /unknown key "dohpath"/);
+	bad((j) => { O(j).experiments = []; }, /unknown key "experiments"/);
+	bad((j) => { O(j).origin = "ns2.example.org"; }, /unknown key "origin"/);
+	bad((j) => {
+		for (let i = 0; i < 9; i++)
+			j.lookaside["Doh.Example.net"].origins[`ns${i}.example.org`] =
+			    O(j);
+	}, /at most 8 origins/);
 	bad((j) => { j.resolver = "http://dns.example/dns-query"; }, /https/);
 	bad((j) => { j.resolver = "https://u:p@dns.example/"; }, /credentials/);
 	bad((j) => { j.resolver = "https://dns.example:8443/"; }, /443/);
@@ -117,29 +156,23 @@ test("bad configurations are refused, with a reason", () => {
 	bad((j) => { j.lookaside = {}; }, /at least one/);
 	bad((j) => { j.lookaside = { "not a host": j.lookaside["Doh.Example.net"] };
 	    }, /not a host name/);
-	bad((j) => { j.lookaside["Doh.Example.net"].addresses = []; },
-	    /addresses/);
-	bad((j) => { j.lookaside["Doh.Example.net"].addresses = ["ns1"]; },
-	    /not an IPv4/);
-	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
-	    ["192.0.2.1:22"]; }, /port/);
-	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
-	    ["104.16.1.1"]; }, /Cloudflare/);
-	bad((j) => { j.lookaside["Doh.Example.net"].addresses =
-	    ["2606:4700::1111"]; }, /Cloudflare/);
-	bad((j) => { j.lookaside["Doh.Example.net"].dohpath = "/q{?dns}"; },
-	    /dohpath/);
-	bad((j) => { j.lookaside["Doh.Example.net"].hideAddresses = "yes"; },
+	bad((j) => { O(j).addresses = []; }, /addresses/);
+	bad((j) => { O(j).addresses = ["ns1"]; }, /not an IPv4/);
+	bad((j) => { O(j).addresses = ["192.0.2.1:22"]; }, /port/);
+	bad((j) => { O(j).addresses = ["104.16.1.1"]; }, /Cloudflare/);
+	bad((j) => { O(j).addresses = ["2606:4700::1111"]; }, /Cloudflare/);
+	bad((j) => { O(j).hideAddresses = "yes"; },
 	    /hideAddresses must be true or false/);
-	bad((j) => { j.lookaside["Doh.Example.net"].requireValidation = 1; },
-	    /requireValidation/);
-	bad((j) => { j.lookaside["Doh.Example.net"].connectionsPerSecond = 0; },
+	bad((j) => { O(j).requireValidation = 1; },
+	    /NS1\.example\.org\.: requireValidation/);
+	bad((j) => { O(j).connectionsPerSecond = 0; }, /connectionsPerSecond/);
+	bad((j) => { O(j).connectionsPerSecond = 100001; },
 	    /connectionsPerSecond/);
-	bad((j) => { j.lookaside["Doh.Example.net"].connectionsPerSecond = 1.5;
-	    }, /connectionsPerSecond/);
+	bad((j) => { O(j).connectionsPerSecond = 1.5; },
+	    /connectionsPerSecond/);
 	bad((j) => {
-		j.lookaside["doh2.example.net"] = { ...j.lookaside["Doh.Example.net"],
-		    connectionsPerSecond: 7 };
+		j.lookaside["doh2.example.net"] = { origins: { "ns1.example.org":
+		    { ...O(j), connectionsPerSecond: 7 } } };
 	}, /one origin, one limit/);
 	bad((j) => { j.lookaside["doh.example.net"] =
 	    j.lookaside["Doh.Example.net"]; }, /listed twice/);
@@ -200,4 +233,24 @@ test("an isolate spends its batch, then asks again", async () => {
 	assert.equal(n, 1);
 	assert.equal(await t2.take("o.", 200, now + 1000, l2), true);
 	assert.equal(n, 2);
+});
+
+test("one name may stand in for several origins, and one origin may " +
+    "be under several names", () => {
+	const j = JSON.parse(JSON.stringify(good));
+	j.lookaside["Doh.Example.net"].origins["ns2.example.com"] =
+	    { addresses: ["198.51.100.53"], pool: {} };
+	j.lookaside["doh2.example.net"] = { origins: { "ns1.example.org":
+	    { addresses: ["192.0.2.54"] } } };
+	const c = parseConfig(j);
+	const h = c.lookaside.get("doh.example.net");
+	assert.deepEqual([...(h?.origins.keys() ?? [])],
+	    ["ns1.example.org", "ns2.example.com"]);
+	const two = h?.origins.get("ns2.example.com");
+	assert.equal(two?.dohpath, "/ns2.example.com/dns-query{?dns}");
+	assert.equal(two?.origin, "ns2.example.com.");
+	assert.deepEqual(two?.pool, { shards: 1, sessions: 4, perSession: 32 });
+	assert.equal(h?.origins.get("ns1.example.org")?.pool, undefined);
+	assert.equal(c.lookaside.get("doh2.example.net")?.origins
+	    .get("ns1.example.org")?.host, "doh2.example.net");
 });

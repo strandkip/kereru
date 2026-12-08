@@ -27,20 +27,29 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
        {
          "lookaside": {
            "doh.example.net": {
-             "origin": "ns1.example.org",
-             "addresses": ["192.0.2.53", "2001:db8::53"],
-             "connectionsPerSecond": 100,
-             "requireValidation": false,
-             "pool": { "shards": 1, "sessions": 4, "perSession": 32 }
+             "origins": {
+               "ns1.example.org": {
+                 "addresses": ["192.0.2.53", "2001:db8::53"],
+                 "connectionsPerSecond": 100,
+                 "requireValidation": false,
+                 "pool": { "shards": 1, "sessions": 4, "perSession": 32 }
+               }
+             },
+             "experiments": []
            }
          },
          "resolver": "https://cloudflare-dns.com/dns-query",
          "contact": "hostmaster@example.org"
        }
 
-   `contact` is the address the pages give for problems.
-   `resolver`, `connectionsPerSecond` and `requireValidation` may be
-   left out; those are the defaults. Origin addresses may not be
+   `contact` is the address the pages give for problems. Each
+   lookaside name lists the origins it stands in for under `origins`,
+   up to eight, each with its own settings; each origin's DoH URL is
+   `https://NAME/ORIGIN/dns-query`, and there is no other. An origin
+   may be under more than one name, with the same
+   `connectionsPerSecond` under each, since the limit is the origin's.
+   `resolver`, `connectionsPerSecond`, `requireValidation` and
+   `experiments` may be left out; those are the defaults. Origin addresses may not be
    Cloudflare's, and ports are 53, or 1024 and up. `pool` switches the
    lookaside to pipelined sessions held by pool objects (option B in
    the design); without it, each query has a connection of its own
@@ -49,17 +58,17 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    and queries in flight per session (1 to 256), so the origin sees at
    most shards times sessions connections from the pool.
    `experiments` is a list of DoH experiments to switch on for the
-   lookaside, none by default: `post-only` or `get-only` (the other
+   lookaside name, for all its origins, none by default: `post-only` or `get-only` (the other
    method gets 405), and `no-store` (answers carry
    `Cache-Control: no-store` rather than a max-age).
    Each lookaside's front page shows its configuration, defaults
-   filled in; `"hideAddresses": true` leaves the origin's addresses
-   off it, for an origin whose addresses are not public.
+   filled in; `"hideAddresses": true` in an origin leaves its
+   addresses off it, for an origin whose addresses are not public.
 4. **Each lookaside name** is a custom domain on the Worker: Settings,
    Domains & Routes, Add, Custom domain. The zone may be on any plan.
    Enable HTTP/3 on the zone (Speed, Optimization, Protocol).
-5. **Consent.** The origin's operator publishes the SVCB record the
-   front page shows, at `_dns.<origin>`. Until it is found, every query
+5. **Consent.** Each origin's operator publishes the SVCB record the
+   front page shows, at `_dns.<origin>`, with that origin's `dohpath`. Until it is found, every query
    gets REFUSED, and the front page says why.
 6. **A budget alert,** under Manage Account, Billing, Billable Usage,
    Create budget alert: one e-mail when the account's usage-based
@@ -70,7 +79,11 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
 
 Try it with a DoH client, for example:
 
-    kdig @doh.example.net example.org SOA +https +tls-hostname=doh.example.net
+    kdig @doh.example.net example.org SOA \
+        +https=/ns1.example.org/dns-query +tls-hostname=doh.example.net
+
+`+https` alone asks for `/dns-query`, which gets 404 here, with a
+message naming the URLs there are.
 
 Without `+tls-hostname`, kdig from MacPorts failed the TLS handshake
 with Cloudflare over IPv6 (December 2026), though IPv4 worked.

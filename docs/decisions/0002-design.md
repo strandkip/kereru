@@ -42,7 +42,7 @@ keys, which were made for DNS servers and include the DoH path:
 
 ```
 _dns.ns1.example.org. 3600 IN SVCB 1 ns1-doh.example.net. (
-        alpn=h2,h3 dohpath=/dns-query{?dns} )
+        alpn=h2,h3 dohpath=/ns1.example.org/dns-query{?dns} )
 ```
 
 `dohpath` is a relative URI template that must contain the `dns`
@@ -80,7 +80,7 @@ A lookaside serves an origin only while the origin's operator says it
 should (Joe, 5 December 2026). The proof is the signal itself: the
 SVCB RRset at `_dns.<origin name>` must contain a record whose
 TargetName is this lookaside's name, with an `alpn` that includes `h2`
-or `h3`, and a `dohpath` that matches what this lookaside serves.
+or `h3`, and a `dohpath` that is the path this lookaside serves for that origin.
 Without it, every query to that lookaside name gets REFUSED.
 
 This also means nobody can point the proxy at a name server whose
@@ -93,7 +93,7 @@ mistake in the configuration.
   over DoH, as korimako does, with the DO bit set.
 - **DNSSEC.** If the answer is validated (AD set), good. If the zone is
   unsigned, the record is accepted, as the draft's opportunistic stance
-  would have it; a flag per lookaside name can require AD for anyone
+  would have it; a flag per origin can require AD for anyone
   who wants the stricter rule. A bogus answer (SERVFAIL from a
   validating resolver) counts as no consent.
 - **Caching.** The result is kept per isolate, for the RRset's TTL, held between 60 seconds
@@ -106,7 +106,7 @@ mistake in the configuration.
   so that someone setting up an experiment can see what is missing.
   It is the one place where the proxy says it is a proxy, and the only
   time it is useful to.
-- **The page.** The front page shows, for each lookaside name, the
+- **The page.** The front page shows, for each origin under a lookaside name, the
   record to publish and whether it was found at the last check.
 - **Origin addresses.** Since the proxy now asks a resolver anyway, the
   origin's A and AAAA could be looked up the same way and cached, and
@@ -179,7 +179,8 @@ builds a REFUSED itself only for zone transfers.
 
 ### DoH (RFC 8484)
 
-- `/dns-query`, GET with `?dns=` (base64url, no padding) and POST with
+- `/<origin>/dns-query`, the origin in lowercase without its final
+  dot, GET with `?dns=` (base64url, no padding) and POST with
   `application/dns-message`. The ID is the client's (RFC 8484 says 0;
   whatever it is, it comes back).
 - HTTP/2 and HTTP/3 come from the edge; enable HTTP/3 on the zone.
@@ -188,8 +189,10 @@ builds a REFUSED itself only for zone transfers.
   Cloudflare's cache.
 - Bodies over 65,535 octets: 413. Wrong content type: 415. Over the
   rate limit: 429 with `Retry-After`.
-- The `Host` picks the origin. A host that is not a configured
-  lookaside name gets 421 Misdirected Request.
+- The `Host` picks the lookaside name and the path its origin. A host
+  that is not a configured lookaside name gets 421 Misdirected
+  Request; a path naming no origin configured under it, `/dns-query`
+  included, gets 404 with the URLs there are.
 
 ### DoH experiments
 
@@ -200,7 +203,11 @@ change in what resolvers see is deliberate:
 
 - **The origin in the path,** `dohpath=/ns1.example.org/dns-query{?dns}`,
   so that one lookaside name can stand in for several name servers, as
-  an alternative to one name each.
+  an alternative to one name each. Built (8 December 2026) not as a
+  flag but as the only form: every DoH URL names its origin, and a bare
+  `/dns-query` is not served, since with several origins under one
+  name it would be ambiguous (Joe, 8 December 2026). Consent is per
+  origin, so each origin's record carries its own `dohpath`.
 - **Connection coalescing.** Lookaside names on one Cloudflare zone
   share edge addresses and can share a certificate, so an HTTP/2 or
   HTTP/3 client may reuse one connection for all of them (RFC 9113
@@ -231,8 +238,8 @@ Any request that is not a DoH query gets a description:
   repository, or mail to jabley@strandkip.nl.
 - `/` otherwise, and `/llms.txt`: the same as plain text, written for an
   agent.
-- `/dns-query` without a query: 400, with a one-line text body pointing
-  at `/`.
+- `/<origin>/dns-query` without a query: 400, with a one-line text
+  body pointing at `/`.
 - Anything else: 404, with the same line.
 - No JavaScript; the same Content-Security-Policy as korimako's front
   page.
@@ -250,8 +257,11 @@ holds an example with RFC 2606 names and documentation addresses:
 {
   "lookaside": {
     "ns1-doh.example.net": {
-      "origin": "ns1.example.org.",
-      "addresses": ["192.0.2.53", "[2001:db8::53]:53"],
+      "origins": {
+        "ns1.example.org": {
+          "addresses": ["192.0.2.53", "[2001:db8::53]:53"]
+        }
+      },
       "experiments": ["no-store"]
     }
   },
@@ -260,7 +270,10 @@ holds an example with RFC 2606 names and documentation addresses:
 ```
 
 One Worker serves any number of lookaside names, each a custom domain
-on the Worker, each with its own origin. The origin's addresses are
+on the Worker, each with up to eight origins (a limit that keeps the
+front page within the Worker's subrequests). The origin's settings
+(addresses, pool, connection limit, validation, hiding addresses)
+belong to the origin; experiments belong to the name. The origin's addresses are
 configured rather than looked up, since a Worker has no start-up phase
 and looking them up per query would mean trusting a resolver on every
 cold start; a check (`make check-config`, or korimako's `dns_query`)
@@ -456,9 +469,9 @@ remains is protecting the origin, and the bill:
   tail consumers, no Logpush, no Analytics Engine, no KV or D1.
 - One exception, agreed with Joe on 7 December 2026: a History object
   keeps per-minute totals in its Durable Object storage for a week,
-  for the front page's graphs. For each lookaside name, the queries it
-  took; for each origin, the queries sent to it and the connections
-  they went over. Never a client's address, never a name asked about,
+  for the front page's graphs. For each lookaside name and origin,
+  the queries it took; for each origin, the queries sent to it and the
+  connections they went over. Never a client's address, never a name asked about,
   nothing per query.
 - The rate limiter and the counter hold counts: per address for at
   most a minute, and one hourly total. The pool holds queries only

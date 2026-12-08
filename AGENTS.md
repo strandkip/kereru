@@ -81,11 +81,15 @@ flags, RCODEs, EDNS and padding right to the RFC.
   `keep_vars` (a JSON variable since 7 December 2026, so that the
   maintainer can read it there).
 
+- Every DoH URL is `/<origin>/dns-query`, the origin in lowercase
+  without its final dot, and there is no bare `/dns-query` (Joe, 8
+  December 2026): with several origins under one name, a bare path
+  would be ambiguous. The configuration lists origins under each
+  name's `origins`; experiments belong to the name.
+
 ## Not built yet
 
 - A location hint for pool objects, to place them near the origin.
-- The origin in the path, the one DoH experiment that changes the
-  configuration's shape; to be agreed with the maintainer first.
 - Comparing configured origin addresses with the live A and AAAA
   records (`make check-config` only checks the file today).
 
