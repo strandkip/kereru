@@ -99,7 +99,8 @@ export function isStored(s: unknown): s is Stored {
 	    o.verdict !== null && typeof o.verdict.ok === "boolean" &&
 	    typeof o.verdict.reason === "string" &&
 	    typeof o.verdict.checked === "number" &&
-	    (o.verdict.addresses === undefined ||
+	    /* Consent always comes with addresses, since 8 December 2026. */
+	    (o.verdict.addresses === undefined ? !o.verdict.ok :
 	    (Array.isArray(o.verdict.addresses) &&
 	    o.verdict.addresses.length <= MAX_DNS_ADDRESSES &&
 	    o.verdict.addresses.every((a) => typeof a === "string" &&

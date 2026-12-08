@@ -329,16 +329,23 @@ function textTable(t: Table): string[] {
 	    ...t.rows.map((r) => row(r.cells))];
 }
 
+/*
+ * Cells keep to one line, but for URLs, which may break after a slash
+ * and nowhere else.
+ */
 function htmlTable(t: Table): string {
 	const cell = (c: string, i: number, link?: string, text = c) =>
+	    c.startsWith("https://") ? `<td class="url">${(c.match(
+	    /https:\/\/[^/]*\/?|[^/]+\/?/g) ?? []).map((p) =>
+	    `<span>${esc(p)}</span>`).join("<wbr>")}</td>` :
 	    `<td>${i === t.linkColumn && link !== undefined &&
 	    c.startsWith(text) ? `<a href="#${esc(link)}">${esc(text)}</a>` +
 	    esc(c.slice(text.length)) : esc(c)}</td>`;
-	return "<table>\n<thead><tr>" + t.head.map((h) =>
+	return "<div class=\"scroll\"><table>\n<thead><tr>" + t.head.map((h) =>
 	    `<th>${esc(h)}</th>`).join("") + "</tr></thead>\n<tbody>\n" +
 	    t.rows.map((r) => "<tr>" + r.cells.map((c, i) =>
 	    cell(c, i, r.link, r.linkText)).join("") + "</tr>").join("\n") +
-	    "\n</tbody>\n</table>\n";
+	    "\n</tbody>\n</table></div>\n";
 }
 
 /*
@@ -389,7 +396,10 @@ figure { margin: 1rem 0; }
 figcaption { font-size: 0.85rem; opacity: 0.8; }
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem;
-  border-bottom: 1px solid #8884; overflow-wrap: anywhere; }
+  border-bottom: 1px solid #8884; white-space: nowrap; }
+td.url { white-space: normal; }
+td.url span { white-space: nowrap; }
+.scroll { overflow-x: auto; }
 details { margin: 0.5rem 0; }
 summary { cursor: pointer; }
 summary h2, summary h3 { display: inline; }

@@ -567,8 +567,11 @@ test("the pages describe the lookaside, its record and its status", async () => 
 	assert.match(html, /<pre>_dns\.ns1/);
 	assert.match(html, /<h2>Software<\/h2>/);
 	assert.match(html, /<p>kereru is not a resolver\. [^<]*REFUSED\. kereru is written to run in <a href="https:\/\/developers\.cloudflare\.com\/workers\/">Cloudflare Workers<\/a> and is maintained in <a href="https:\/\/github\.com\/strandkip\/kereru">GitHub<\/a>\.<\/p>/);
-	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<table>/);
+	assert.match(html, /<title>kereru running as doh\.example\.net<\/title>[^]*<h1>kereru running as doh\.example\.net<\/h1>\n<h2>Server Status<\/h2>\n<div class="scroll"><table>/);
 	assert.match(html, /<td><a href="#origin-ns1\.example\.org">ns1\.example\.org<\/a><\/td>/);
+	/* Cells keep to a line; a URL may break after its slashes alone. */
+	assert.match(html, /<td class="url"><span>https:\/\/doh\.example\.net\/<\/span><wbr><span>ns1\.example\.org\/<\/span><wbr><span>dns-query\{\?dns\}<\/span><\/td>/);
+	assert.match(html, /th, td \{[^}]*white-space: nowrap;/);
 	/* Each origin and the configuration fold away, with no script. */
 	assert.match(html, /<h2>More Information<\/h2>\n+<details>\n<summary><h3>Configuration<\/h3><\/summary>\n[^]*<pre>\{[^]*<\/details>\n<details id="origin-ns1\.example\.org">\n<summary><h3>Origin server ns1\.example\.org<\/h3><\/summary>\n/);
 	assert.doesNotMatch(html, /<details open/);
@@ -1033,12 +1036,14 @@ test("isolates share consent verdicts through the Consent object",
 	assert.equal(n(), 2);
 	/* A verdict that claims to hold longer than any may is ignored. */
 	const k = "doh.example.net/ns1.example.org";
-	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock },
-	    until: s.net.clock + 7_200_000 });
+	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock,
+	    addresses: ["192.0.2.53"] }, until: s.net.clock + 7_200_000 });
 	await postAs(new State());
 	assert.equal(n(), 3);
 	/* So is one that is not a verdict at all. */
 	for (const verdict of ["yes", { ok: true, reason: "x" },
+	    /* Consent from before addresses came with it. */
+	    { ok: true, reason: "x", checked: s.net.clock },
 	    { ok: 1, reason: "x", checked: 0 },
 	    /* Nor one whose addresses could not have come from here. */
 	    { ok: true, reason: "x", checked: 0, addresses: ["10.0.0.53"] },
@@ -1050,7 +1055,7 @@ test("isolates share consent verdicts through the Consent object",
 		store.set(k, { verdict, until: s.net.clock + 60_000 });
 		await postAs(new State());
 	}
-	assert.equal(n(), 10);
+	assert.equal(n(), 11);
 	/* The page ignores what is not a verdict, too. */
 	store.set(k, { verdict: { ok: true, reason: "x", checked: s.net.clock,
 	    addresses: [7] }, until: s.net.clock + 60_000 });
@@ -1059,7 +1064,7 @@ test("isolates share consent verdicts through the Consent object",
 	down = true;
 	const r = await postAs(new State());
 	assert.equal(r.status, 200);
-	assert.equal(n(), 11);
+	assert.equal(n(), 12);
 	assert.match(await pageAs(new State()), /\| unknown \|/);
 });
 
@@ -1090,7 +1095,8 @@ test("a shared refusal is shared too, and the page shows the newer " +
 	assert.equal(consentLookups(s.net), 1);
 	/* A newer verdict from elsewhere wins over this isolate's own. */
 	store.set("doh.example.net/ns1.example.org", { verdict: { ok: true,
-	    reason: "found elsewhere", checked: s.net.clock + 1 },
+	    reason: "found elsewhere", checked: s.net.clock + 1,
+	    addresses: ["192.0.2.53"] },
 	    until: s.net.clock + 60_000 });
 	assert.match(await (await s.get("/llms.txt")).text(), /\| yes \|[^]*That record is found \(found elsewhere\)/);
 });
