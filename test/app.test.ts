@@ -691,7 +691,7 @@ test("counts go to History in batches, after the response", async () => {
 	assert.equal(sum("origin:ns1.example.org.", "connections"), 5);
 	/* The pages show the activity. */
 	const t = await (await s.get("/llms.txt")).text();
-	assert.match(t, /In the last hour: 5 queries taken; 5 sent to the origin over 5 connections, 1 a connection\./);
+	assert.match(t, /In the last hour: 5 queries received over DoH; 5 sent to the origin over 5 connections, 1 a connection\./);
 	assert.match(t, /Hour ending \(UTC\) +queries/);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
@@ -783,9 +783,9 @@ test("one name, two origins: each its own addresses, consent and counts",
 	assert.match(t, /## Origin ns2\.example\.com\n/);
 	assert.match(t, /_dns\.ns2\.example\.com\. 3600 IN SVCB 1 doh\.example\.net\. alpn=h2,h3 dohpath=\/ns2\.example\.com\/dns-query\{\?dns\}/);
 	assert.equal(t.match(/That record is found/g)?.length, 2);
-	assert.deepEqual(t.match(/In the last day: \d+ queries taken; \d+ sent/g),
-	    ["In the last day: 2 queries taken; 1 sent",
-	    "In the last day: 1 queries taken; 1 sent"]);
+	assert.deepEqual(t.match(/In the last day: \d+ queries received over DoH; \d+ sent/g),
+	    ["In the last day: 2 queries received over DoH; 1 sent",
+	    "In the last day: 1 queries received over DoH; 1 sent"]);
 	const h = await (await s.get("/", { headers: { accept: "text/html" } }))
 	    .text();
 	assert.equal(h.match(/<svg viewBox/g)?.length, 4);

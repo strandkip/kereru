@@ -112,7 +112,7 @@ test("queries a connection, in text and in charts", () => {
 	    row("origin:o", 70, { originQueries: 1, connections: 1 })],
 	    "lookaside:a", "origin:o", M);
 	const t = viewText(v);
-	assert.equal(t[0], "In the last hour: 3 queries taken; 12 sent to the " +
+	assert.equal(t[0], "In the last hour: 3 queries received over DoH; 12 sent to the " +
 	    "origin over 2 connections, 6 a connection.");
 	const table = t[3].split("\n");
 	assert.equal(table.length, 25);

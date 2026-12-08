@@ -164,8 +164,9 @@ const hhmm = (minute: number) => new Date(minute * 60_000).toISOString()
 /* The view as plain text, for /llms.txt: totals, then hourly rows. */
 export function viewText(v: View): string[] {
 	const out = v.totals.map((t) => `In ${t.label}: ${t.lookaside.queries} ` +
-	    `queries taken; ${t.origin.originQueries} sent to the origin over ` +
-	    `${t.origin.connections} connections, ${perConnection(t.origin)} ` +
+	    `queries received over DoH; ${t.origin.originQueries} sent to ` +
+	    `the origin over ${t.origin.connections} connections, ` +
+	    `${perConnection(t.origin)} ` +
 	    "a connection.");
 	const per = Math.max(1, Math.round(60 / v.step));
 	const lines = ["Hour ending (UTC)  queries  to origin  connections  " +
@@ -220,7 +221,8 @@ export function viewCharts(v: View): string {
 	const labels = v.lookaside.map((_, i) =>
 	    hhmm(v.now - (v.lookaside.length - 1 - i) * v.step));
 	const q = bars(v.lookaside.map((c) => c.queries), labels,
-	    `Queries received over DoH, per ${v.step} minutes, over the last day (UTC)`,
+	    `Queries received over DoH, per ${v.step} minutes, over the last ` +
+	    "day (UTC)",
 	    "queries");
 	const pc = bars(v.origin.map((c) => c.connections === 0 ? null :
 	    Math.round(c.originQueries / c.connections * 10) / 10), labels,
