@@ -227,7 +227,7 @@ export function fromBase64url(s: string): Uint8Array | undefined {
  * that cannot be reached closes the isolate too, for COUNTER_RETRY, and
  * keeps the count to report next time: the ceiling protects the bill,
  * and a flood is the likeliest thing to overwhelm the one counter
- * (issue 19). Returns why a query is refused, or undefined.
+ * (Joe, issue 19). Returns why a query is refused, or undefined.
  */
 async function admitted(env: Env, st: State, now: number):
     Promise<string | undefined> {

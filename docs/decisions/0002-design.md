@@ -473,7 +473,7 @@ remains is protecting the origin, and the bill:
   Proposed: 1,000,000 an hour.
   If the counter cannot be reached, the isolate fails closed in the
   same way for a minute, keeps the count it could not report, and then
-  asks again (issue 19). The ceiling protects
+  asks again (Joe, 12 December 2026, issue 19). The ceiling protects
   the bill, and a flood is the likeliest thing to overwhelm the one
   counter object: failing open would lift the ceiling just when it
   matters.
