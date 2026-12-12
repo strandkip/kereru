@@ -145,6 +145,17 @@ export interface PoolStats {
 export type CloseReason = "idle" | "drained" | "origin" | "bad" |
     "unanswered" | "write";
 
+/*
+ * What a pool is made for: a change to any of it, in the dashboard,
+ * means a new pool, so that the new settings take effect.
+ */
+export function poolKey(address: string, port: number, o: {
+    origin: string; sessions: number; perSession: number;
+    connectionsPerSecond: number }): string {
+	return `${o.origin}:${address}:${port}:${o.sessions}:` +
+	    `${o.perSession}:${o.connectionsPerSecond}`;
+}
+
 export class Pool {
 	private sessions: Session[] = [];
 	private counts: PoolStats;
@@ -177,6 +188,20 @@ export class Pool {
 	stats(): PoolStats {
 		return { ...this.counts, open: this.sessions.length,
 		    closed: { ...this.counts.closed } };
+	}
+
+	/*
+	 * For a pool being replaced, its settings changed: each open
+	 * session takes no more queries, and closes once its answers are
+	 * in. A session still opening is left to its idle timer.
+	 */
+	drain(): void {
+		for (const s of [...this.sessions]) {
+			if (s.closed || s.conn === undefined)
+				continue;
+			s.draining = true;
+			this.settle(s);
+		}
 	}
 
 	/* For the tests and the page: sessions open or opening. */
@@ -389,11 +414,6 @@ export class Pool {
 	}
 
 	/*
-	 * The session is over, by our hand or the origin's. Queries still
-	 * waiting are sent once more on another session; a query already
-	 * retried fails.
-	 */
-	/*
 	 * A connection that has not opened within a query's deadline is
 	 * given up, so that the queries waiting for it are not held for
 	 * ever, and closed if it opens later.
@@ -419,6 +439,11 @@ export class Pool {
 		});
 	}
 
+	/*
+	 * The session is over, by our hand or the origin's. Queries still
+	 * waiting are sent once more on another session; a query already
+	 * retried fails.
+	 */
 	private ended(s: Session, why?: CloseReason): void {
 		if (s.closed)
 			return;
