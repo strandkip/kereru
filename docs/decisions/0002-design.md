@@ -471,6 +471,12 @@ remains is protecting the origin, and the bill:
   korimako's audit counter, checked once per 100 queries per isolate,
   not per query. Over it: SERVFAIL with EDE 23 until the hour turns.
   Proposed: 1,000,000 an hour.
+  If the counter cannot be reached, the isolate fails closed in the
+  same way for a minute, keeps the count it could not report, and then
+  asks again (Joe, 12 December 2026, issue 19). The ceiling protects
+  the bill, and a flood is the likeliest thing to overwhelm the one
+  counter object: failing open would lift the ceiling just when it
+  matters.
 - **A budget alert** on the account (Billing, Billable Usage). Spend
   Management's hard limits for Workers and Durable Objects are
   account-wide, so one would stop every Worker on the account, not

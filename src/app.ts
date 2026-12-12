@@ -29,7 +29,8 @@ import { type Config, ConfigError, DOH_SUFFIX, type LocationHint,
     "./config.ts";
 import { ConsentCache, type Shared, type Stored, withAddresses } from
     "./consent.ts";
-import { COUNT_BATCH, QUERIES_PER_HOUR } from "./limits.ts";
+import { COUNT_BATCH, COUNTER_RETRY, QUERIES_PER_HOUR } from
+    "./limits.ts";
 import { EDE_NETWORK_ERROR, EDE_NO_REACHABLE_AUTHORITY, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
     RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
     localAnswer, minTtl, pad, setId, stripHopByHop } from "./msg.ts";
@@ -151,6 +152,7 @@ export class State {
 	history = new Batch();
 	unreported = 0;
 	closedUntil = 0;
+	closedWhy = "";
 
 	load(env: Env): Config | undefined {
 		/* A JSON variable may be a new object each time: compare text. */
@@ -221,26 +223,35 @@ export function fromBase64url(s: string): Uint8Array | undefined {
 
 /*
  * The service-wide ceiling: each isolate reports its count in batches,
- * and closes for the rest of the hour if the counter says no.
+ * and closes for the rest of the hour if the counter says no. A counter
+ * that cannot be reached closes the isolate too, for COUNTER_RETRY, and
+ * keeps the count to report next time: the ceiling protects the bill,
+ * and a flood is the likeliest thing to overwhelm the one counter
+ * (Joe, issue 19). Returns why a query is refused, or undefined.
  */
 async function admitted(env: Env, st: State, now: number):
-    Promise<boolean> {
+    Promise<string | undefined> {
 	if (now < st.closedUntil)
-		return false;
+		return st.closedWhy;
 	if (++st.unreported < COUNT_BATCH || env.QUERIES === undefined)
-		return true;
+		return undefined;
 	const n = st.unreported;
 	st.unreported = 0;
+	let ok: boolean;
 	try {
-		const ok = await env.QUERIES.get(env.QUERIES.idFromName("global"))
+		ok = await env.QUERIES.get(env.QUERIES.idFromName("global"))
 		    .admit(n, QUERIES_PER_HOUR);
-		if (!ok)
-			st.closedUntil = (Math.floor(now / 3600000) + 1) * 3600000;
-		return ok;
 	} catch {
-		/* A counter that cannot be reached does not stop the service. */
-		return true;
+		st.unreported += n;
+		st.closedUntil = now + COUNTER_RETRY;
+		st.closedWhy = "the service's query counter cannot be reached";
+		return st.closedWhy;
 	}
+	if (ok)
+		return undefined;
+	st.closedUntil = (Math.floor(now / 3600000) + 1) * 3600000;
+	st.closedWhy = "the service's hourly query limit is reached";
+	return st.closedWhy;
 }
 
 async function answer(env: Env, st: State, t: Transport, named: Lookaside,
@@ -251,11 +262,10 @@ async function answer(env: Env, st: State, t: Transport, named: Lookaside,
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
 	st.history.add(lookasideSeries(la.host, la.key), t.now(),
 	    { queries: 1, earlyData: early ? 1 : 0 });
-	if (!(await admitted(env, st, t.now())))
+	const closed = await admitted(env, st, t.now());
+	if (closed !== undefined)
 		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
-		    code: EDE_NETWORK_ERROR,
-		    text: "the service's hourly query limit is reached" } }),
-		    null);
+		    code: EDE_NETWORK_ERROR, text: closed } }), null);
 	const v = await st.consent.check(t, cfg, la, shared(env));
 	if (!v.ok)
 		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {

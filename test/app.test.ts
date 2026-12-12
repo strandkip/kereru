@@ -485,12 +485,43 @@ test("the hourly ceiling closes the isolate until the hour turns", async () => {
 	assert.equal(reports, 1);
 	assert.equal(a[3] & 0x0f, 2);
 	assert.equal(ede(a)?.code, 23);
+	assert.match(ede(a)?.text ?? "", /hourly query limit is reached/);
 	const sent = s.net.sent.length;
 	await s.post(msg({}));
 	assert.equal(s.net.sent.length, sent);
 	s.net.clock += 3_600_000;
 	allow = true;
 	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 0);
+});
+
+test("a counter that cannot be reached closes the isolate for a minute",
+    async () => {
+	let up = false;
+	const reports: number[] = [];
+	const s = setup({ env: { QUERIES: { idFromName: (n: string) => n,
+	    get: () => ({ admit: async (n: number) => {
+		    if (!up)
+			    throw new Error("no DO");
+		    reports.push(n);
+		    return true;
+	    } }) } } });
+	for (let i = 0; i < 99; i++)
+		await s.post(msg({}));
+	const sent = s.net.sent.length;
+	const a = await body(await s.post(msg({ additional: [opt([])] })));
+	assert.equal(a[3] & 0x0f, 2);
+	assert.equal(ede(a)?.code, 23);
+	assert.match(ede(a)?.text ?? "", /counter cannot be reached/);
+	assert.equal(s.net.sent.length, sent);
+	/* Still closed within the minute, without asking again. */
+	up = true;
+	s.net.clock += 59_000;
+	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 2);
+	assert.deepEqual(reports, []);
+	/* Then it asks at once, and the count it could not report is kept. */
+	s.net.clock += 1_000;
+	assert.equal((await body(await s.post(msg({}))))[3] & 0x0f, 0);
+	assert.deepEqual(reports, [101]);
 });
 
 test("a broken configuration gives SERVFAIL and says so", async () => {
