@@ -88,9 +88,13 @@ export type LocationHint = typeof LOCATION_HINTS[number];
  * places an object when it is first made, so objects made before the
  * hint was set are left behind rather than reused where they are.
  */
+/*
+ * One pool per origin and address: two origins served from one address
+ * each keep their own connections, counts and connection limit.
+ */
 export const poolName = (la: Lookaside, address: Address, shard: number) =>
     `pool:${la.locationHint === undefined ? "" : la.locationHint + ":"}` +
-    `${address.address}:${address.port}:${shard}`;
+    `${la.origin}:${address.address}:${address.port}:${shard}`;
 export const limiterName = (origin: string, hint?: LocationHint) =>
     hint === undefined ? origin : `${hint}:${origin}`;
 

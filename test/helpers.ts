@@ -93,8 +93,12 @@ export function reply(q: Uint8Array, extra: MsgSpec = {}, rcode = 0):
 }
 
 function skip(b: Uint8Array, o: number): number {
-	while (b[o] !== 0)
+	/* A name that runs off the end fails the test, rather than hang it. */
+	while (b[o] !== 0) {
+		if (o >= b.length)
+			throw new Error("reply: the question's name has no end");
 		o += b[o] + 1;
+	}
 	return o + 1;
 }
 
@@ -152,7 +156,11 @@ export class FakeNet implements Transport {
 	}
 
 	random16(): number {
-		/* Deterministic, and never the IDs the tests use. */
+		/*
+		 * Deterministic, and not the IDs the tests use: 0 comes only
+		 * at the 38,911th draw and 0x1234 later still, far past what
+		 * any test draws from one FakeNet.
+		 */
 		this.r = (this.r * 75 + 74) % 65537;
 		return this.r & 0xffff;
 	}

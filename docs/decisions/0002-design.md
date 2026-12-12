@@ -475,7 +475,8 @@ remains is protecting the origin, and the bill:
   Management's hard limits for Workers and Durable Objects are
   account-wide, so one would stop every Worker on the account, not
   only this one.
-- `limits` in wrangler.jsonc: CPU 50 ms per request, subrequests 4.
+- `limits` in wrangler.jsonc: CPU 50 ms per request, subrequests 40,
+  for the front page's calls to the pools.
 
 ## No logs
 

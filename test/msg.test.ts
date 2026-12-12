@@ -148,6 +148,11 @@ test("local answers echo ID, opcode, RD and question; EDE and padding", () => {
 	assert.deepEqual(Array.from(o[0].data), [0, 18, 110, 111]);
 	assert.equal(o[0].code, O_EDE);
 	assert.equal(a[l.opt!.start + 7] & 0x80, 0x80);	/* DO copied */
+	/* Even from an OPT record whose owner is not the root, as it must be. */
+	const odd = msg({ additional: [rr({ owner: name("a"), type: 41,
+	    class: 1232, ttl: 0x8000, rdata: [] })] });
+	const oa = localAnswer(odd, { rcode: 5 });
+	assert.equal(oa[layout(oa).opt!.start + 7] & 0x80, 0x80);
 	/* No OPT in the query, none in the answer. */
 	const plain = localAnswer(msg({}), { rcode: 2, ede: { code: 23 } });
 	assert.equal(layout(plain).optCount, 0);

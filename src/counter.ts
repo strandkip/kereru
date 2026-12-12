@@ -121,7 +121,9 @@ export class OriginPool extends DurableObject<Env> {
 
 	async query(address: string, port: number, q: Uint8Array,
 	    o: PoolCall): Promise<PoolResult> {
-		const key = `${address}:${port}:${o.sessions}:${o.perSession}`;
+		/* Settings changed in the dashboard reach a pool already made. */
+		const key = `${o.origin}:${address}:${port}:${o.sessions}:` +
+		    `${o.perSession}:${o.connectionsPerSecond}`;
 		if (this.pool === undefined || key !== this.key) {
 			const limiter = this.env.ORIGINS;
 			const admit = limiter === undefined ? undefined :

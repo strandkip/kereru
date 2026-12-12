@@ -408,6 +408,12 @@ test("HTTP errors: methods, types, sizes, hosts", async () => {
 	assert.equal((await get(DOH, { method: "POST",
 	    headers: { "content-type": "text/plain" }, body: "x" })).status, 415);
 	assert.equal((await post(new Uint8Array(65536))).status, 413);
+	/* A body with no length, that would never end, is refused anyway. */
+	const endless = new ReadableStream<Uint8Array>({
+		pull: (c) => c.enqueue(new Uint8Array(4096)) });
+	assert.equal((await get(DOH, { method: "POST",
+	    headers: { "content-type": "application/dns-message" },
+	    body: endless, duplex: "half" } as RequestInit)).status, 413);
 	assert.equal((await post(new Uint8Array(11))).status, 400);
 	const resp = msg({});
 	resp[2] |= 0x80;
@@ -618,7 +624,7 @@ test("with a pool, queries go through the address's pool object", async () => {
 	assert.equal(r.status, 200);
 	assert.equal(s.net.sent.length, 0);
 	assert.equal(calls.length, 1);
-	assert.match(String(calls[0].name), /^pool:192\.0\.2\.53:53:[01]$/);
+	assert.match(String(calls[0].name), /^pool:ns1\.example\.org\.:192\.0\.2\.53:53:[01]$/);
 	assert.equal(calls[0].address, "192.0.2.53");
 	assert.equal(calls[0].port, 53);
 	assert.deepEqual(calls[0].o, { origin: "ns1.example.org.",
@@ -1134,8 +1140,8 @@ test("a location hint places the origin's pool objects and limiter",
 	assert.equal((await s.post(msg({}))).status, 200);
 	await s.get("/llms.txt");
 	assert.deepEqual(got.map((g) => [g.kind, g.name, g.o]), [
-		["pool", "pool:weur:192.0.2.53:53:0", { locationHint: "weur" }],
-		["stats", "pool:weur:192.0.2.53:53:0", { locationHint: "weur" }],
+		["pool", "pool:weur:ns1.example.org.:192.0.2.53:53:0", { locationHint: "weur" }],
+		["stats", "pool:weur:ns1.example.org.:192.0.2.53:53:0", { locationHint: "weur" }],
 	]);
 	/* The pool object is told, for the limiter it asks. */
 	assert.equal(got[0].call?.locationHint, "weur");
@@ -1152,7 +1158,7 @@ test("a location hint places the origin's pool objects and limiter",
 	s = setup({ config: conf(), env: env(), resolver: one });
 	await s.post(msg({}));
 	assert.deepEqual(got.map((g) => [g.kind, g.name, g.o]),
-	    [["pool", "pool:192.0.2.53:53:0", undefined]]);
+	    [["pool", "pool:ns1.example.org.:192.0.2.53:53:0", undefined]]);
 	assert.equal(got[0].call?.locationHint, undefined);
 	assert.ok(!("locationHint" in (got[0].call ?? {})));
 });

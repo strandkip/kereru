@@ -419,7 +419,8 @@ export function localAnswer(q: Uint8Array, a: LocalAnswer): Uint8Array {
 		question = q.slice(HEADER, l.questionEnd);
 		if (l.opt !== undefined) {
 			edns = true;
-			doBit = (q[l.opt.start + 1 + 6] & 0x80) !== 0;
+			/* The flags are the TTL's last two octets. */
+			doBit = (q[l.opt.rdata - 4] & 0x80) !== 0;
 			padding = options(q, l.opt).some((x) =>
 			    x.code === O_PADDING);
 		}

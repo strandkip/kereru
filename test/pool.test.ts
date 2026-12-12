@@ -24,7 +24,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O_KEEPALIVE, id, layout, options, setId } from "../src/msg.ts";
-import { type Conn, type Dial, Pool, PoolError,
+import { type Conn, type Dial, POOL_DEFAULTS, Pool, PoolError,
     type PoolOptions } from "../src/pool.ts";
 import { msg, opt, reply } from "./helpers.ts";
 
@@ -297,6 +297,27 @@ test("the least busy session takes the next query", async () => {
 	s.conns[1].answer(1);
 	await b;
 	await d;
+});
+
+test("a session that does not open in time is given up, and closed " +
+    "if it opens later", async () => {
+	const clock = new FakeClock();
+	let open: (() => void) | undefined;
+	let conn: FakeConn | undefined;
+	const dial: Dial = (_a, _p, onData, onClose) => {
+		conn = new FakeConn(onData, onClose);
+		return new Promise((r) => {
+			open = () => r(conn!);
+		});
+	};
+	const pool = new Pool("192.0.2.53", 53, dial, clock, () => 1, {});
+	const a = rejects(pool.query(q()), "origin");
+	await flush();
+	await clock.advance(POOL_DEFAULTS.deadlineMs);
+	await a;
+	open!();
+	await flush();
+	assert.equal(conn!.closed, true);
 });
 
 test("queries wait for a session that is opening, a few of them", async () => {

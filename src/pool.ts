@@ -260,8 +260,9 @@ export class Pool {
 					return;
 				}
 				try {
-					s.conn = await this.dial(this.address, this.port,
-					    (b) => this.data(s, b), () => this.ended(s, "origin"));
+					s.conn = await this.opened(this.dial(this.address,
+					    this.port, (b) => this.data(s, b),
+					    () => this.ended(s, "origin")));
 					this.counts.opened++;
 				} catch {
 					this.backoffUntil = this.clock.now() +
@@ -392,6 +393,32 @@ export class Pool {
 	 * waiting are sent once more on another session; a query already
 	 * retried fails.
 	 */
+	/*
+	 * A connection that has not opened within a query's deadline is
+	 * given up, so that the queries waiting for it are not held for
+	 * ever, and closed if it opens later.
+	 */
+	private opened(p: Promise<Conn>): Promise<Conn> {
+		return new Promise((resolve, reject) => {
+			let late = false;
+			const timer = this.clock.set(this.o.deadlineMs, () => {
+				late = true;
+				reject(new Error("the connection did not open in time"));
+			});
+			p.then((c) => {
+				if (late)
+					c.close();
+				else {
+					this.clock.clear(timer);
+					resolve(c);
+				}
+			}, (e: unknown) => {
+				this.clock.clear(timer);
+				reject(e);
+			});
+		});
+	}
+
 	private ended(s: Session, why?: CloseReason): void {
 		if (s.closed)
 			return;
