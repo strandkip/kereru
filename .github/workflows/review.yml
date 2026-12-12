@@ -27,7 +27,7 @@ name: review
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review, labeled]
+    types: [opened, ready_for_review, labeled]
 
 jobs:
   review:
