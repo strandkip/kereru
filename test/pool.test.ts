@@ -24,8 +24,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { O_KEEPALIVE, id, layout, options, setId } from "../src/msg.ts";
-import { type Conn, type Dial, Pool, PoolError,
-    type PoolOptions } from "../src/pool.ts";
+import { type Conn, type Dial, POOL_DEFAULTS, Pool, PoolError,
+    type PoolOptions, poolKey } from "../src/pool.ts";
 import { msg, opt, reply } from "./helpers.ts";
 
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -299,6 +299,27 @@ test("the least busy session takes the next query", async () => {
 	await d;
 });
 
+test("a session that does not open in time is given up, and closed " +
+    "if it opens later", async () => {
+	const clock = new FakeClock();
+	let open: (() => void) | undefined;
+	let conn: FakeConn | undefined;
+	const dial: Dial = (_a, _p, onData, onClose) => {
+		conn = new FakeConn(onData, onClose);
+		return new Promise((r) => {
+			open = () => r(conn!);
+		});
+	};
+	const pool = new Pool("192.0.2.53", 53, dial, clock, () => 1, {});
+	const a = rejects(pool.query(q()), "origin");
+	await flush();
+	await clock.advance(POOL_DEFAULTS.deadlineMs);
+	await a;
+	open!();
+	await flush();
+	assert.equal(conn!.closed, true);
+});
+
 test("queries wait for a session that is opening, a few of them", async () => {
 	const clock = new FakeClock();
 	let open: (() => void) | undefined;
@@ -405,6 +426,48 @@ test("a session drains after enough queries, or enough time", async () => {
 	t.conns[0].answer(1);
 	await e;
 	assert.equal(t.conns[0].closed, true);
+});
+
+test("a pool drained for new settings closes each session once its " +
+    "answers are in", async () => {
+	const s = setup({ idleMs: 600_000 });
+	const a = s.pool.query(q());
+	await flush();
+	const b = s.pool.query(q());
+	await flush();
+	assert.equal(s.conns.length, 1);
+	s.conns[0].answer(0);
+	await a;
+	s.pool.drain();
+	assert.equal(s.conns[0].closed, false);
+	s.conns[0].answer(1);
+	await b;
+	assert.equal(s.conns[0].closed, true);
+	assert.equal(s.pool.stats().closed.drained, 1);
+
+	/* An idle session closes at once, not after its idle timeout. */
+	const t = setup({ idleMs: 600_000 });
+	const c = t.pool.query(q());
+	await flush();
+	t.conns[0].answer(0);
+	await c;
+	t.pool.drain();
+	assert.equal(t.conns[0].closed, true);
+});
+
+test("a change to any pool setting makes a new pool", () => {
+	const o = { origin: "ns.example.org", sessions: 2, perSession: 16,
+	    connectionsPerSecond: 1 };
+	const k = poolKey("192.0.2.53", 53, o);
+	assert.equal(poolKey("192.0.2.53", 53, { ...o }), k);
+	assert.notEqual(poolKey("192.0.2.54", 53, o), k);
+	assert.notEqual(poolKey("192.0.2.53", 853, o), k);
+	assert.notEqual(poolKey("192.0.2.53", 53,
+	    { ...o, origin: "ns.example.net" }), k);
+	assert.notEqual(poolKey("192.0.2.53", 53, { ...o, sessions: 3 }), k);
+	assert.notEqual(poolKey("192.0.2.53", 53, { ...o, perSession: 8 }), k);
+	assert.notEqual(poolKey("192.0.2.53", 53,
+	    { ...o, connectionsPerSecond: 2 }), k);
 });
 
 test("a query unanswered by its deadline fails; a late answer is " +

@@ -145,6 +145,17 @@ export interface PoolStats {
 export type CloseReason = "idle" | "drained" | "origin" | "bad" |
     "unanswered" | "write";
 
+/*
+ * What a pool is made for: a change to any of it, in the dashboard,
+ * means a new pool, so that the new settings take effect.
+ */
+export function poolKey(address: string, port: number, o: {
+    origin: string; sessions: number; perSession: number;
+    connectionsPerSecond: number }): string {
+	return `${o.origin}:${address}:${port}:${o.sessions}:` +
+	    `${o.perSession}:${o.connectionsPerSecond}`;
+}
+
 export class Pool {
 	private sessions: Session[] = [];
 	private counts: PoolStats;
@@ -177,6 +188,20 @@ export class Pool {
 	stats(): PoolStats {
 		return { ...this.counts, open: this.sessions.length,
 		    closed: { ...this.counts.closed } };
+	}
+
+	/*
+	 * For a pool being replaced, its settings changed: each open
+	 * session takes no more queries, and closes once its answers are
+	 * in. A session still opening is left to its idle timer.
+	 */
+	drain(): void {
+		for (const s of [...this.sessions]) {
+			if (s.closed || s.conn === undefined)
+				continue;
+			s.draining = true;
+			this.settle(s);
+		}
 	}
 
 	/* For the tests and the page: sessions open or opening. */
@@ -260,8 +285,9 @@ export class Pool {
 					return;
 				}
 				try {
-					s.conn = await this.dial(this.address, this.port,
-					    (b) => this.data(s, b), () => this.ended(s, "origin"));
+					s.conn = await this.opened(this.dial(this.address,
+					    this.port, (b) => this.data(s, b),
+					    () => this.ended(s, "origin")));
 					this.counts.opened++;
 				} catch {
 					this.backoffUntil = this.clock.now() +
@@ -385,6 +411,32 @@ export class Pool {
 			return;
 		s.conn?.close();
 		this.ended(s, why);
+	}
+
+	/*
+	 * A connection that has not opened within a query's deadline is
+	 * given up, so that the queries waiting for it are not held for
+	 * ever, and closed if it opens later.
+	 */
+	private opened(p: Promise<Conn>): Promise<Conn> {
+		return new Promise((resolve, reject) => {
+			let late = false;
+			const timer = this.clock.set(this.o.deadlineMs, () => {
+				late = true;
+				reject(new Error("the connection did not open in time"));
+			});
+			p.then((c) => {
+				if (late)
+					c.close();
+				else {
+					this.clock.clear(timer);
+					resolve(c);
+				}
+			}, (e: unknown) => {
+				this.clock.clear(timer);
+				reject(e);
+			});
+		});
 	}
 
 	/*

@@ -412,6 +412,37 @@ function route(st: State, host: string, path: string):
 	    `${o.dohpath}`).join(", ") + "; see / for what this is");
 }
 
+/*
+ * The body, read no further than max octets: a chunked body has no
+ * Content-Length to refuse it by. undefined if it is longer.
+ */
+async function bounded(req: Request, max: number):
+    Promise<Uint8Array | undefined> {
+	if (req.body === null)
+		return new Uint8Array(0);
+	const reader = req.body.getReader();
+	const parts: Uint8Array[] = [];
+	let n = 0;
+	for (;;) {
+		const { value, done } = await reader.read();
+		if (done)
+			break;
+		n += value.length;
+		if (n > max) {
+			await reader.cancel().catch(() => {});
+			return undefined;
+		}
+		parts.push(value);
+	}
+	const out = new Uint8Array(n);
+	let o = 0;
+	for (const p of parts) {
+		out.set(p, o);
+		o += p.length;
+	}
+	return out;
+}
+
 async function respond(req: Request, env: Env, t: Transport, st: State):
     Promise<Response> {
 	st.load(env);
@@ -445,7 +476,9 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 			if (Number(req.headers.get("content-length") ?? "0") >
 			    MAX_MESSAGE)
 				return text(413, "a DNS message is at most 65535 octets");
-			query = new Uint8Array(await req.arrayBuffer());
+			query = await bounded(req, MAX_MESSAGE);
+			if (query === undefined)
+				return text(413, "a DNS message is at most 65535 octets");
 		} else {
 			return text(405, "use GET or POST", { allow: "GET, POST" });
 		}

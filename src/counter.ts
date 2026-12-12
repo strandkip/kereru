@@ -39,7 +39,7 @@ import { Batch, FLUSH_MS, HISTORY_DAYS, type Row, type View, originSeries,
     view } from "./history.ts";
 import { type Lease, Tokens, Window } from "./lease.ts";
 import { poolDial } from "./net.ts";
-import { Pool, PoolError, type PoolStats } from "./pool.ts";
+import { Pool, PoolError, type PoolStats, poolKey } from "./pool.ts";
 
 export class QueryCounter extends DurableObject {
 	private hour = 0;
@@ -121,8 +121,11 @@ export class OriginPool extends DurableObject<Env> {
 
 	async query(address: string, port: number, q: Uint8Array,
 	    o: PoolCall): Promise<PoolResult> {
-		const key = `${address}:${port}:${o.sessions}:${o.perSession}`;
+		/* Settings changed in the dashboard reach a pool already made. */
+		const key = poolKey(address, port, o);
 		if (this.pool === undefined || key !== this.key) {
+			/* The old pool's sessions close as their answers come. */
+			this.pool?.drain();
 			const limiter = this.env.ORIGINS;
 			const admit = limiter === undefined ? undefined :
 			    () => this.tokens.take(o.origin, o.connectionsPerSecond,
