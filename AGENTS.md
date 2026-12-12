@@ -104,3 +104,10 @@ flags, RCODEs, EDNS and padding right to the RFC.
 When adding tests, break the code on purpose and check that they
 notice; a mutant that loops for ever (a compression-pointer check
 weakened) shows as a hang, not a failure.
+
+## Review
+
+`.github/workflows/review.yml` has Lumo review each pull request once,
+when it is opened or marked ready, as strandkip/conventions decision
+0011 describes. Check each finding against the code and answer it by
+number before changing anything; add the label `review` to ask again.
