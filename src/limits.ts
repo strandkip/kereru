@@ -34,6 +34,9 @@ export const QUERIES_PER_HOUR = 1000000;
 /* How many queries an isolate counts before asking the counter. */
 export const COUNT_BATCH = 100;
 
+/* How long an isolate stays closed when the counter cannot be reached. */
+export const COUNTER_RETRY = 60_000;
+
 /* TCP connections to origins open at once, per isolate. */
 export const ORIGIN_CONNECTIONS = 32;
 

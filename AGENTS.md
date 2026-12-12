@@ -55,6 +55,9 @@ flags, RCODEs, EDNS and padding right to the RFC.
   queries, since the origin controls queries on its own connections.
 - Fail closed where a check protects someone else: no consent if the
   resolver cannot be reached; 503 if the per-origin limiter cannot be.
+  The hourly ceiling fails closed too, though it protects only the
+  bill: SERVFAIL with EDE 23 for a minute when its counter cannot be
+  reached (issue 19).
 - Everything from the network is hostile. Functions in `msg.ts` that
   read throw only `MessageError`; the ones that edit never throw and
   return the input unchanged when they cannot walk it. The fuzzer holds
