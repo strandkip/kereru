@@ -485,6 +485,7 @@ test("the hourly ceiling closes the isolate until the hour turns", async () => {
 	assert.equal(reports, 1);
 	assert.equal(a[3] & 0x0f, 2);
 	assert.equal(ede(a)?.code, 23);
+	assert.match(ede(a)?.text ?? "", /hourly query limit is reached/);
 	const sent = s.net.sent.length;
 	await s.post(msg({}));
 	assert.equal(s.net.sent.length, sent);
