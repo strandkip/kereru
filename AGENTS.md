@@ -114,3 +114,6 @@ weakened) shows as a hang, not a failure.
 when it is opened or marked ready, as strandkip/conventions decision
 0011 describes. Check each finding against the code and answer it by
 number before changing anything; add the label `review` to ask again.
+Once every finding is answered, add the label `answered`: Lumo then
+checks the answers against the code, once, and labels the pull
+request `consensus` or `no-consensus` (decision 0012).
