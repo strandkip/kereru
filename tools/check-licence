@@ -26,8 +26,8 @@
 #
 # usage: check-licence [directory]
 #
-# Source files are C and headers, shell, awk and Python, Makefiles,
-# manual pages, and anything with a #! line. Files listed, one shell
+# Source files are C and headers, shell, awk, jq and Python, Makefiles,
+# manual pages, YAML (GitHub's workflows), and anything with a #! line. Files listed, one shell
 # pattern per line, in .licence-ignore at the top of the repository are
 # skipped: use it for code from elsewhere that keeps its own licence.
 # Exits 0 if all is well, 1 if anything is missing, 2 on usage errors.
@@ -73,7 +73,7 @@ ignored() {
 
 is_source() {
 	case $1 in
-	*.c|*.h|*.sh|*.awk|*.py|*.[1-9]|Makefile|*/Makefile|*.mk)
+	*.c|*.h|*.sh|*.awk|*.jq|*.py|*.[1-9]|*.yml|*.yaml|Makefile|*/Makefile|*.mk)
 		return 0 ;;
 	esac
 	[ -f "$1" ] || return 1
