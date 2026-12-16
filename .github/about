@@ -5,7 +5,6 @@
 rank: 80
 description: A DNS over HTTPS lookaside server for authoritative DNS, for experiments with draft-johani-dnsop-transport-signaling.
 state: live
-homepage: https://doh.strandkip.nl
 note: Standing in for one test name server.
 agents: a DNS over HTTPS lookaside server for authoritative DNS on
 agents: Cloudflare Workers, for experiments with
