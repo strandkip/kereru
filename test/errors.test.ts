@@ -60,3 +60,19 @@ test("only well-formed notes are stored", () => {
 	    { at: 1, where: "", what: "x".repeat(301) }])
 		assert.ok(!isErrorNote(bad), JSON.stringify(bad));
 });
+
+test("notes that could not be reported go with the next report", () => {
+	const n = new Notes();
+	n.note("here", new Error("one"), 1);
+	const lost = n.take(1) ?? [];
+	n.note("here", new Error("two"), 2);
+	n.restore(lost);
+	assert.deepEqual(n.take(ERRORS_FLUSH_MS + 1)?.map((x) => x.what),
+	    ["Error: one", "Error: two"]);
+	for (let i = 0; i < RECENT_ERRORS; i++)
+		n.note("there", new Error(`e${i}`), 10 + i);
+	n.restore([{ at: 0, where: "x", what: "old" }]);
+	const got = n.take(3 * ERRORS_FLUSH_MS) ?? [];
+	assert.equal(got.length, RECENT_ERRORS);
+	assert.equal(got[0].what, "Error: e0");
+});

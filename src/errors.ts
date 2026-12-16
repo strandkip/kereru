@@ -67,6 +67,14 @@ export class Notes {
 			this.notes.shift();
 	}
 
+	/*
+	 * Notes that could not be reported go back, ahead of any noted
+	 * since, to go with the next report; the newest are kept.
+	 */
+	restore(notes: ErrorNote[]): void {
+		this.notes = [...notes, ...this.notes].slice(-RECENT_ERRORS);
+	}
+
 	take(now: number): ErrorNote[] | undefined {
 		if (this.notes.length === 0 || now - this.last < ERRORS_FLUSH_MS)
 			return undefined;

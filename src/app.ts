@@ -489,7 +489,8 @@ export async function handleRequest(req: Request, env: Env, t: Transport,
 	const er = env.ERRORS;
 	const notes = er === undefined ? undefined : st.notes.take(t.now());
 	if (er !== undefined && notes !== undefined)
-		wait(er.get(er.idFromName("errors")).add(notes).catch(() => {}));
+		wait(er.get(er.idFromName("errors")).add(notes).catch(() =>
+		    st.notes.restore(notes)));
 	return r;
 }
 

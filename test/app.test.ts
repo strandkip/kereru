@@ -1360,3 +1360,32 @@ test("an uncaught error is a 500 that names it, and is noted", async () => {
 	assert.match(t, /Counts of what became of requests are not available just now\. The record of internal errors is not available just now\./);
 	assert.match(t, /### Recent Errors\n\n[^#]*The record is not available just now\./);
 });
+
+test("errors that Errors could not take go with the next report",
+    async () => {
+	const waits: Promise<unknown>[] = [];
+	const kept = stores(() => 0);
+	let down = true;
+	const ERRORS: Env["ERRORS"] = { idFromName: (n: string) => n,
+	    get: (id: unknown) => ({
+		add: async (n: ErrorNote[]) => {
+			if (down)
+				throw new Error("no Errors object");
+			return kept.ERRORS?.get(id).add(n);
+		},
+		list: async () => kept.notes,
+	    }) };
+	const s = setup({ env: { ERRORS, LIMITER: { limit: async () => {
+		throw new Error("limiter down");
+	    } } } });
+	const go = () => handleRequest(new Request(`https://${HOST}${DOH}?dns=` +
+	    b64url(msg({}))), s.env, s.net, s.st, (p) => waits.push(p));
+	assert.equal((await go()).status, 503);
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 0);
+	down = false;
+	s.net.clock += 10_000;
+	await go();
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 2);
+});

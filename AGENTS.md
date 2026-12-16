@@ -85,7 +85,9 @@ flags, RCODEs, EDNS and padding right to the RFC.
   imports name the `.ts` file.
 - Counts over time are totals per minute, and only these: queries per
   lookaside name, and origin queries and connections per origin. Never
-  store client addresses or query names (Joe, 7 December 2026).
+  store client addresses or query names (Joe, 7 December 2026). Since
+  16 December 2026 (Joe agreed), also what became of each DoH request
+  to a lookaside name, by the fixed kinds in `OUTCOMES`.
 - No runtime dependencies. Development dependencies are pinned exactly.
 - No real host names, origin addresses or keys in the repository: the
   configuration is a dashboard variable, kept across deploys by
