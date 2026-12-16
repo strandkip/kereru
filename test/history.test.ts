@@ -24,6 +24,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Batch, FLUSH_COUNT, FLUSH_MS, type Row, bars, mergeViews,
+    outcomeSeries, outcomeTotals,
     perConnection, view,
     viewCharts, viewText } from "../src/history.ts";
 
@@ -157,4 +158,27 @@ test("views merge bucket by bucket, totals too", () => {
 	    [["the last hour", 5, 10, 3], ["the last day", 5, 10, 3],
 	    ["the last week", 5, 10, 3]]);
 	assert.equal(mergeViews([]), undefined);
+});
+
+test("outcome totals: each kind over the last hour, day and week", () => {
+	const now = 1_000_000;
+	const row = (series: string, age: number, queries: number): Row => ({
+	    series, minute: now - age, queries, earlyData: 0, originQueries: 0,
+	    connections: 0 });
+	const a = outcomeSeries("doh.example.net", "answered");
+	const t = outcomeTotals([
+		row(a, 0, 1), row(a, 59, 2), row(a, 60, 4), row(a, 1439, 8),
+		row(a, 1440, 16), row(a, 7 * 1440 - 1, 32), row(a, 7 * 1440, 64),
+		row(a, -1, 128),
+		row(outcomeSeries("doh.example.net", "internal-error"), 5, 3),
+		row(outcomeSeries("doh.example.com", "answered"), 0, 256),
+		row("outcome:doh.example.net:made-up", 0, 512),
+		row("lookaside:doh.example.net/ns1.example.org", 0, 1024),
+	], "doh.example.net", now);
+	assert.deepEqual(t.map((x) => x.label), ["the last hour", "the last day",
+	    "the last week"]);
+	assert.deepEqual(t.map((x) => x.counts.answered), [3, 15, 63]);
+	assert.deepEqual(t.map((x) => x.counts["internal-error"]), [3, 3, 3]);
+	assert.deepEqual(t.map((x) => x.counts["rate-client"]), [0, 0, 0]);
+	assert.equal(Object.keys(t[0].counts).length, 11);
 });

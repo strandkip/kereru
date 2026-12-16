@@ -43,7 +43,10 @@
 			{ "name": "HISTORY", "class_name": "History" },
 			// One: the last consent verdict for each lookaside name and
 			// origin, shared between isolates (src/consent.ts).
-			{ "name": "CONSENT", "class_name": "Consent" }
+			{ "name": "CONSENT", "class_name": "Consent" },
+			// One: the last few internal errors, for the front page,
+			// without anything about the requests (src/errors.ts).
+			{ "name": "ERRORS", "class_name": "Errors" }
 		]
 	},
 	"migrations": [
@@ -51,14 +54,16 @@
 		    "new_sqlite_classes": ["QueryCounter", "OriginLimiter"] },
 		{ "tag": "v2", "new_sqlite_classes": ["OriginPool"] },
 		{ "tag": "v3", "new_sqlite_classes": ["History"] },
-		{ "tag": "v4", "new_sqlite_classes": ["Consent"] }
+		{ "tag": "v4", "new_sqlite_classes": ["Consent"] },
+		{ "tag": "v5", "new_sqlite_classes": ["Errors"] }
 	],
 	// A ceiling for bugs. Subrequests for a query: consent from the
 	// Consent object, three lookups (SVCB, A, AAAA) and a write back
 	// to it, two origin tries (each a pool call, or a connection and
 	// a fallback), one counter report, one origin lease, one History
-	// report: 13. The
-	// front page asks Consent once, up to 24 pool objects for their
-	// counts, and History once for each origin, at most 8: 33.
+	// report, one Errors report: 14. The front page asks Consent once,
+	// up to 24 pool objects for their counts, History once for each
+	// origin, at most 8, and once more for the outcomes, and Errors
+	// once: 35.
 	"limits": { "cpu_ms": 50, "subrequests": 40 }
 }

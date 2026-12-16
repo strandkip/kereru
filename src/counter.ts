@@ -35,8 +35,9 @@ import { type Env, type PoolCall, type PoolResult, hintFor } from
     "./app.ts";
 import { limiterName } from "./config.ts";
 import { type Stored, isStored } from "./consent.ts";
-import { Batch, FLUSH_MS, HISTORY_DAYS, type Row, type View, originSeries,
-    view } from "./history.ts";
+import { Batch, FLUSH_MS, HISTORY_DAYS, type OutcomeTotals, type Row,
+    type View, originSeries, outcomeTotals, view } from "./history.ts";
+import { type ErrorNote, RECENT_ERRORS, isErrorNote } from "./errors.ts";
 import { type Lease, Tokens, Window } from "./lease.ts";
 import { poolDial } from "./net.ts";
 import { Pool, PoolError, type PoolStats, poolKey } from "./pool.ts";
@@ -228,6 +229,20 @@ export class History extends DurableObject<Env> {
 		    originQueries: r.origin_queries, connections: r.connections }));
 		return view(rows, las, origin, now);
 	}
+
+	/* What became of a lookaside name's requests: outcomeTotals. */
+	async outcomes(host: string): Promise<OutcomeTotals[]> {
+		const now = Math.floor(Date.now() / 60_000);
+		const prefix = `outcome:${host}:`;
+		const rows = this.ctx.storage.sql.exec<{ series: string;
+		    minute: number; queries: number }>("SELECT series, minute, " +
+		    "queries FROM counts WHERE series >= ? AND series < ? AND " +
+		    "minute > ?", prefix, prefix + "\uffff",
+		    now - HISTORY_DAYS * 1440).toArray().map((r) => ({
+		    series: r.series, minute: r.minute, queries: r.queries,
+		    earlyData: 0, originQueries: 0, connections: 0 }));
+		return outcomeTotals(rows, host, now);
+	}
 }
 
 /*
@@ -254,5 +269,23 @@ export class Consent extends DurableObject<Env> {
 		    v.until < old).map(([k]) => k);
 		if (gone.length > 0)
 			await this.ctx.storage.delete(gone);
+	}
+}
+
+/*
+ * The one Errors object: the last RECENT_ERRORS errors any isolate or
+ * pool object noted (errors.ts), newest last, for the page.
+ */
+export class Errors extends DurableObject<Env> {
+	async add(notes: ErrorNote[]): Promise<void> {
+		const got = (await this.ctx.storage.get<ErrorNote[]>("recent")) ??
+		    [];
+		const all = [...got, ...notes.filter(isErrorNote)]
+		    .sort((a, b) => a.at - b.at).slice(-RECENT_ERRORS);
+		await this.ctx.storage.put("recent", all);
+	}
+
+	async list(): Promise<ErrorNote[]> {
+		return (await this.ctx.storage.get<ErrorNote[]>("recent")) ?? [];
 	}
 }

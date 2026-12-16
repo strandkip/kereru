@@ -31,7 +31,10 @@ flags, RCODEs, EDNS and padding right to the RFC.
   socket and clock.
 - `src/history.ts`: counts over time: batching, views, the text table
   and the SVG charts. The History object in `counter.ts` stores them.
-- `src/app.ts`: HTTP: DoH, the pages, the limits, the order of checks.
+- `src/app.ts`: HTTP: DoH, the pages, the limits, the order of checks,
+  and what became of each request (`outcome`).
+- `src/errors.ts`: noting errors for the page's Recent Errors; the
+  Errors object in `counter.ts` keeps the last 20.
 - `src/page.ts`: the description, HTML and text.
 - `src/net.ts`: the Workers transport, the only file that imports
   `cloudflare:sockets`. `src/counter.ts`: the Durable Objects, the only
@@ -70,6 +73,10 @@ flags, RCODEs, EDNS and padding right to the RFC.
   served later calls, under wrangler dev and then in production
   (7 December 2026: 12 queries in two bursts on one session per
   address).
+- An error kereru catches and carries on from is noted with
+  `st.notes.note(where, e, now)`, `where` a fixed phrase, so that it
+  reaches the page's Recent Errors (Joe, 16 December 2026). Never put
+  anything from the request into a note or an error message.
 - In the pool, a session is in the list before the limiter is asked,
   so that queries arriving together wait for one connection rather
   than each open their own. A test holds it to that.
