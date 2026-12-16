@@ -494,6 +494,24 @@ remains is protecting the origin, and the bill:
   the queries it took; for each origin, the queries sent to it and the
   connections they went over. Never a client's address, never a name asked about,
   nothing per query.
+- Added on 16 December 2026, when Joe saw occasional HTTP 500s that
+  nothing recorded: History also counts what became of each DoH
+  request to a lookaside name, by a fixed list of kinds (answered by
+  the origin; REFUSED for consent or a zone transfer; SERVFAIL for
+  the origin, its addresses or the hourly limit; HTTP 429 for the
+  client's or the origin's limit; 503 when a limiter cannot be
+  reached; another 4xx; 500). An Errors object keeps the last 20
+  errors that kereru caught or did not expect, each as a time, a fixed
+  phrase for where it happened, and the error's class and message, cut
+  to 300 characters. Isolates report them at most every 10 seconds.
+  The front page has one line on the last hour near the top and the
+  rest in folded sections, so that it stays readable, and llms.txt
+  carries the same for robots. An error's message is the platform's or
+  kereru's own; none of kereru's names a client or a query.
+- Anything that escapes is caught at the top: HTTP 500, with the
+  error's class and message in the body, noted as above. The client
+  rate limiter, which was not guarded, now fails closed with 503, as
+  the origin's limiter does.
 - The rate limiter and the counter hold counts: per address for at
   most a minute, and one hourly total. The pool holds queries only
   while they are in flight. The Consent object holds the last consent

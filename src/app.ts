@@ -38,8 +38,10 @@ import { type Lease, Tokens } from "./lease.ts";
 import { type Admit, OriginError, RateLimited, type Send, forward,
     perQuery } from "./origin.ts";
 import type { Failure, PoolStats } from "./pool.ts";
-import { Batch, type Row, type View, lookasideSeries, oldLookasideSeries,
-    originSeries } from "./history.ts";
+import { Batch, type Outcome, type OutcomeTotals, type Row, type View,
+    lookasideSeries, oldLookasideSeries, originSeries, outcomeSeries } from
+    "./history.ts";
+import { type ErrorNote, Notes, describe } from "./errors.ts";
 import { type PoolSummary, aboutHtml, aboutText, wantsHtml } from
     "./page.ts";
 import type { Transport } from "./transport.ts";
@@ -62,7 +64,13 @@ export interface Env {
 		idFromName(name: string): unknown;
 		get(id: unknown): { add(rows: Row[]): Promise<void>;
 		    view(lookaside: string | string[], origin: string):
-		    Promise<View> };
+		    Promise<View>;
+		    outcomes(host: string): Promise<OutcomeTotals[]> };
+	};
+	ERRORS?: {
+		idFromName(name: string): unknown;
+		get(id: unknown): { add(notes: ErrorNote[]): Promise<void>;
+		    list(): Promise<ErrorNote[]> };
 	};
 	POOLS?: {
 		idFromName(name: string): unknown;
@@ -122,7 +130,9 @@ function send(env: Env, st: State, t: Transport, la: Lookaside,
 			    origin: la.origin, ...hintFor(la.locationHint),
 			    connectionsPerSecond: la.connectionsPerSecond,
 			    sessions: p.sessions, perSession: p.perSession });
-		} catch {
+		} catch (e) {
+			st.notes.note("a pool object (the query went direct)", e,
+			    t.now());
 			return direct(a, q);
 		}
 		if (r.ok)
@@ -150,6 +160,8 @@ export class State {
 	tokens = new Tokens();
 	/* Counts for History not yet reported (history.ts). */
 	history = new Batch();
+	/* Errors for the Errors object not yet reported (errors.ts). */
+	notes = new Notes();
 	unreported = 0;
 	closedUntil = 0;
 	closedWhy = "";
@@ -212,6 +224,33 @@ function dns(body: Uint8Array, maxAge: number | null): Response {
 	    `max-age=${maxAge}` } });
 }
 
+/*
+ * The outcome of a response that its status alone does not tell
+ * (outcome()): the answers kereru makes itself, and the origin's 429.
+ */
+const outcomes = new WeakMap<Response, Outcome>();
+
+function tag(r: Response, o: Outcome): Response {
+	outcomes.set(r, o);
+	return r;
+}
+
+/* What became of a DoH request, for the counts on the page. */
+export function outcome(r: Response): Outcome {
+	const o = outcomes.get(r);
+	if (o !== undefined)
+		return o;
+	if (r.status === 200)
+		return "answered";
+	if (r.status === 429)
+		return "rate-client";
+	if (r.status === 503)
+		return "unavailable";
+	if (r.status >= 500)
+		return "internal-error";
+	return "bad-request";
+}
+
 /* base64url without padding (RFC 8484 section 4.1, RFC 4648 section 5). */
 export function fromBase64url(s: string): Uint8Array | undefined {
 	if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1)
@@ -241,7 +280,8 @@ async function admitted(env: Env, st: State, now: number):
 	try {
 		ok = await env.QUERIES.get(env.QUERIES.idFromName("global"))
 		    .admit(n, QUERIES_PER_HOUR);
-	} catch {
+	} catch (e) {
+		st.notes.note("the service's query counter", e, now);
 		st.unreported += n;
 		st.closedUntil = now + COUNTER_RETRY;
 		st.closedWhy = "the service's query counter cannot be reached";
@@ -264,12 +304,14 @@ async function answer(env: Env, st: State, t: Transport, named: Lookaside,
 	    { queries: 1, earlyData: early ? 1 : 0 });
 	const closed = await admitted(env, st, t.now());
 	if (closed !== undefined)
-		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
-		    code: EDE_NETWORK_ERROR, text: closed } }), null);
-	const v = await st.consent.check(t, cfg, la, shared(env));
+		return tag(dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
+		    code: EDE_NETWORK_ERROR, text: closed } }), null),
+		    "servfail-limit");
+	const v = await st.consent.check(t, cfg, la, shared(env, st, t));
 	if (!v.ok)
-		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
-		    code: EDE_PROHIBITED, text: v.reason } }), null);
+		return tag(dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
+		    code: EDE_PROHIBITED, text: v.reason } }), null),
+		    "refused-consent");
 	let qtype: number | undefined;
 	try {
 		qtype = layout(query).qtype;
@@ -277,16 +319,17 @@ async function answer(env: Env, st: State, t: Transport, named: Lookaside,
 		/* The origin will answer FORMERR. */
 	}
 	if (qtype === T_AXFR || qtype === T_IXFR)
-		return dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
+		return tag(dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
 		    code: EDE_PROHIBITED,
 		    text: "zone transfers are not offered by this lookaside" } }),
-		    null);
+		    null), "refused-transfer");
 	/* An origin with consent but no addresses cannot be reached. */
 	la = withAddresses(la, v);
 	if (la.addresses.length === 0)
-		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
+		return tag(dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
 		    code: EDE_NO_REACHABLE_AUTHORITY, text: v.noAddresses ??
-		    `no addresses for ${la.origin}` } }), null);
+		    `no addresses for ${la.origin}` } }), null),
+		    "servfail-address");
 	const o = env.ORIGINS;
 	const admit = o === undefined ? undefined : () => st.tokens.take(
 	    la.origin, la.connectionsPerSecond, t.now(), (origin, want, limit) =>
@@ -304,12 +347,15 @@ async function answer(env: Env, st: State, t: Transport, named: Lookaside,
 		 * cannot be reached, fail closed: it protects the origin.
 		 */
 		if (e instanceof RateLimited)
-			return text(429, `${e.message}; try again in a second`,
-			    { "retry-after": "1" });
-		if (!(e instanceof OriginError))
+			return tag(text(429, `${e.message}; try again in a second`,
+			    { "retry-after": "1" }), "rate-origin");
+		if (!(e instanceof OriginError)) {
+			st.notes.note("the origin's connection limiter", e, t.now());
 			return text(503, "the origin's connection limit cannot be " +
 			    "checked; try again shortly", { "retry-after": "1" });
-		return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
+		}
+		return tag(dns(localAnswer(query, { rcode: RCODE_SERVFAIL }),
+		    null), "servfail-origin");
 	}
 	let reply = setId(stripHopByHop(got).message, id(query));
 	if (out.padding)
@@ -324,13 +370,21 @@ const POOLS_SHOWN = 24;
 export const hintFor = (h?: LocationHint) =>
     h === undefined ? undefined : { locationHint: h };
 
-/* The Consent object, which shares verdicts between isolates. */
-function shared(env: Env): Shared | undefined {
+/*
+ * The Consent object, which shares verdicts between isolates. consent.ts
+ * carries on without it when it fails; the failure is noted.
+ */
+function shared(env: Env, st: State, t: Transport): Shared | undefined {
 	const c = env.CONSENT;
 	if (c === undefined)
 		return undefined;
 	const o = () => c.get(c.idFromName("consent"));
-	return { get: (keys) => o().get(keys), put: (k, s) => o().put(k, s) };
+	const noted = <T>(p: Promise<T>) => p.catch((e: unknown) => {
+		st.notes.note("the shared consent verdicts", e, t.now());
+		throw e;
+	});
+	return { get: (keys) => noted(o().get(keys)),
+	    put: (k, s) => noted(o().put(k, s)) };
 }
 
 /* The counts over time, for the front page, if History answers. */
@@ -344,6 +398,31 @@ async function history(env: Env, la: Lookaside, only: boolean):
 		return await h.get(h.idFromName("history")).view(only ?
 		    [series, oldLookasideSeries(la.host)] : series,
 		    originSeries(la.origin));
+	} catch {
+		return undefined;
+	}
+}
+
+/* What became of a name's requests, for the page, if History answers. */
+async function health(env: Env, host: string):
+    Promise<OutcomeTotals[] | undefined> {
+	const h = env.HISTORY;
+	if (h === undefined)
+		return undefined;
+	try {
+		return await h.get(h.idFromName("history")).outcomes(host);
+	} catch {
+		return undefined;
+	}
+}
+
+/* The last few internal errors, for the page, if Errors answers. */
+async function recentErrors(env: Env): Promise<ErrorNote[] | undefined> {
+	const e = env.ERRORS;
+	if (e === undefined)
+		return undefined;
+	try {
+		return await e.get(e.idFromName("errors")).list();
 	} catch {
 		return undefined;
 	}
@@ -388,17 +467,52 @@ async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
 export async function handleRequest(req: Request, env: Env, t: Transport,
     st: State, wait: (p: Promise<unknown>) => void = () => {}):
     Promise<Response> {
+	let r: Response;
 	try {
-		return await respond(req, env, t, st);
-	} finally {
-		const rows = st.history.take(t.now());
-		const h = env.HISTORY;
-		if (rows !== undefined && h !== undefined)
-			wait(h.get(h.idFromName("history")).add(rows).catch(() =>
-			    st.history.restore(rows)));
+		r = await respond(req, env, t, st);
+	} catch (e) {
+		/*
+		 * Nothing in kereru means to throw this far. Say so, with the
+		 * error's class and message, which name no client or query.
+		 */
+		st.notes.note("a request", e, t.now());
+		r = text(500, `kereru: internal error (${describe(e)})`);
 	}
+	count(st, t, req, r);
+	const rows = st.history.take(t.now());
+	const h = env.HISTORY;
+	if (rows !== undefined && h !== undefined)
+		wait(h.get(h.idFromName("history")).add(rows).catch((e) => {
+			st.notes.note("History, the counts over time", e, t.now());
+			st.history.restore(rows);
+		}));
+	const er = env.ERRORS;
+	const notes = er === undefined ? undefined : st.notes.take(t.now());
+	if (er !== undefined && notes !== undefined)
+		wait(er.get(er.idFromName("errors")).add(notes).catch(() =>
+		    st.notes.restore(notes)));
+	return r;
 }
 
+/*
+ * Counts what became of a DoH request to a lookaside name, under that
+ * name: requests to other names, and pages, are not counted.
+ */
+function count(st: State, t: Transport, req: Request, r: Response): void {
+	let host: string;
+	let path: string;
+	try {
+		const url = new URL(req.url);
+		host = url.hostname.toLowerCase();
+		path = url.pathname;
+	} catch {
+		return;
+	}
+	if (!path.endsWith(DOH_SUFFIX) || st.config?.lookaside.get(host) ===
+	    undefined)
+		return;
+	st.history.add(outcomeSeries(host, outcome(r)), t.now(), { queries: 1 });
+}
 /*
  * Which origin a DoH path is for: /KEY/dns-query, KEY the origin in
  * lowercase without its final dot. A Response if there is none;
@@ -498,7 +612,16 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 			return text(400, "not a DNS query");
 		if (env.LIMITER !== undefined) {
 			const key = req.headers.get("cf-connecting-ip") ?? "unknown";
-			if (!(await env.LIMITER.limit({ key })).success)
+			let ok: boolean;
+			try {
+				ok = (await env.LIMITER.limit({ key })).success;
+			} catch (e) {
+				/* Fail closed, as the origin's limiter does. */
+				st.notes.note("the client rate limiter", e, t.now());
+				return text(503, "the rate limit cannot be checked; " +
+				    "try again shortly", { "retry-after": "1" });
+			}
+			if (!ok)
 				return text(429, "rate limit exceeded; try again in a " +
 				    "minute", { "retry-after": "60" });
 		}
@@ -518,7 +641,7 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 	const h = st.config?.lookaside.get(host);
 	const budget = { n: POOLS_SHOWN };
 	const las = h === undefined ? [] : [...h.origins.values()];
-	const verdicts = await st.consent.last(las, shared(env));
+	const verdicts = await st.consent.last(las, shared(env, st, t));
 	const origins = h === undefined ? undefined : await Promise.all(
 	    las.map(async (named, i) => {
 		const la = withAddresses(named, verdicts[i]);
@@ -526,7 +649,9 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 		    pools: await poolStats(env, la, budget),
 		    history: await history(env, la, h.origins.size === 1) };
 	    }));
-	const about = { host, lookaside: h, origins,
+	const [outcomes, errors] = h === undefined ? [undefined, undefined] :
+	    await Promise.all([health(env, host), recentErrors(env)]);
+	const about = { host, lookaside: h, origins, outcomes, errors,
 	    contact: st.config?.contact ?? "jabley@strandkip.nl",
 	    broken: st.broken, why: st.why, resolver: st.config?.resolver,
 	    notices: st.config?.notices };

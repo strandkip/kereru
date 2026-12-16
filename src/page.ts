@@ -27,8 +27,9 @@
 import type { Host, Lookaside } from "./config.ts";
 import type { Verdict } from "./consent.ts";
 import type { PoolStats } from "./pool.ts";
-import { type View, mergeViews, viewCharts, viewText } from
-    "./history.ts";
+import { OUTCOMES, type Outcome, type OutcomeTotals, type View, mergeViews,
+    viewCharts, viewText } from "./history.ts";
+import type { ErrorNote } from "./errors.ts";
 import { QUERIES_PER_MINUTE } from "./limits.ts";
 
 export const VERSION = "0.1.0";
@@ -44,6 +45,8 @@ export interface About {
 	why?: string;		/* and why, addresses masked */
 	resolver?: string;	/* where consent is looked up */
 	notices?: string[];	/* retired keys in the configuration */
+	outcomes?: OutcomeTotals[];	/* hour, day, week; if History answered */
+	errors?: ErrorNote[];	/* oldest first; if the Errors object answered */
 }
 
 /* What the page says about one origin. */
@@ -158,6 +161,7 @@ interface Section {
 
 interface Table {
 	head: string[];
+	wrap?: boolean;		/* cells may wrap */
 	/* The link covers the start of its cell: linkText, or all of it. */
 	rows: { cells: string[]; link?: string; linkText?: string }[];
 	linkColumn: number;
@@ -192,7 +196,69 @@ function serverStatus(a: About): Section {
 		...(all === undefined ? [] : viewText(all).slice(0, all.totals.length)
 		    .map((l) => l.replace(/ sent to the origin /,
 		    " sent to origins "))),
+		health(a),
 	], charts: all, chartsLast: true };
+}
+
+const ANSWERED: Outcome = "answered";
+const ERROR: Outcome = "internal-error";
+
+/* One line on how the service is doing; the detail is further down. */
+function health(a: About): string {
+	const hour = a.outcomes?.[0]?.counts;
+	const total = hour === undefined ? 0 :
+	    Object.values(hour).reduce((n, c) => n + c, 0);
+	const requests = hour === undefined ?
+	    "Counts of what became of requests are not available just now." :
+	    `In the last hour: ${total} DoH ` +
+	    `request${total === 1 ? "" : "s"}, ${hour[ANSWERED]} ` +
+	    `answered by origins, ${total - hour[ANSWERED]} not ` +
+	    `(${hour[ERROR]} of them internal errors).`;
+	const last = a.errors?.at(-1);
+	const errors = a.errors === undefined ?
+	    "The record of internal errors is not available just now." :
+	    last === undefined ? "No internal errors are recorded." :
+	    `The last internal error was at ${iso(last.at)}.`;
+	return `${requests} ${errors} See Outcomes and Recent Errors below.`;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString()
+    .replace(/\.\d{3}Z$/, "Z");
+
+function outcomesSection(a: About): Section {
+	const t = a.outcomes;
+	return { heading: "Outcomes", id: "outcomes", level: 3,
+	    collapsed: true,
+	    table: t === undefined ? undefined : { linkColumn: -1,
+	    head: ["Outcome", ...t.map((x) => x.label.replace(/^the l/, "L"))],
+	    rows: (Object.keys(OUTCOMES) as Outcome[]).map((k) => ({
+	    cells: [OUTCOMES[k], ...t.map((x) => String(x.counts[k]))] })) },
+	    paras: [
+		"What became of DoH requests to this name, counted per minute " +
+		"and kept for a week. Answers kereru makes itself, without " +
+		"asking the origin, carry an Extended DNS Error saying why; " +
+		"HTTP errors carry a line of text. An internal error is a 500 " +
+		"from kereru itself, which names the error.",
+		...(t === undefined ? ["No counts are available just now."] : []),
+	    ] };
+}
+
+function errorsSection(a: About): Section {
+	const e = a.errors;
+	return { heading: "Recent Errors", id: "errors", level: 3,
+	    collapsed: true,
+	    table: e === undefined || e.length === 0 ? undefined : {
+	    linkColumn: -1, wrap: true, head: ["When (UTC)", "Where", "Error"],
+	    rows: [...e].reverse().map((n) => ({
+	    cells: [iso(n.at), n.where, n.what] })) },
+	    paras: [
+		"The last few errors inside kereru or the services it uses, " +
+		"for all of this server's names, newest first: where they " +
+		"happened, and the error's own words. Nothing about the " +
+		"request is kept.",
+		...(e === undefined ? ["The record is not available just now."] :
+		    e.length === 0 ? ["None are recorded."] : []),
+	    ] };
 }
 
 function originSection(o: OriginAbout): Section {
@@ -275,7 +341,8 @@ function sections(a: About): Section[] {
 		...(a.notices ?? []).filter((n) => n.startsWith(`${a.host}: `))
 		    .map((n) => `Note: ${n.slice(a.host.length + 2)}.`),
 	    ] },
-	    ...(a.origins ?? []).map(originSection)];
+	    ...(a.origins ?? []).map(originSection),
+	    outcomesSection(a), errorsSection(a)];
 	if (h.experiments.length > 0)
 		out.push({ heading: "Experiments", paras: [
 			"Switched on for this lookaside: " +
@@ -295,7 +362,9 @@ function tail(a: About): Section[] {
 		"minute, a counter totals queries per hour, and pool objects " +
 		"count their connections and queries. The last consent " +
 		"verdict for each origin is kept, and dropped a day after it " +
-		"lapses. Cloudflare keeps its own aggregate request counts " +
+		"lapses. What became of requests is counted per minute, and " +
+		"the last few internal errors are kept, without anything " +
+		"about the requests. Cloudflare keeps its own aggregate request counts " +
 		"for the service, which kereru cannot switch off.",
 	]]);
 	out.push(["Limits", [
@@ -343,7 +412,8 @@ function htmlTable(t: Table): string {
 	    `<td>${i === t.linkColumn && link !== undefined &&
 	    c.startsWith(text) ? `<a href="#${esc(link)}">${esc(text)}</a>` +
 	    esc(c.slice(text.length)) : esc(c)}</td>`;
-	return "<div class=\"scroll\"><table>\n<thead><tr>" + t.head.map((h) =>
+	return `<div class="scroll"><table${t.wrap ? ' class="wrap"' : ""}>` +
+	    "\n<thead><tr>" + t.head.map((h) =>
 	    `<th>${esc(h)}</th>`).join("") + "</tr></thead>\n<tbody>\n" +
 	    t.rows.map((r) => "<tr>" + r.cells.map((c, i) =>
 	    cell(c, i, r.link, r.linkText)).join("") + "</tr>").join("\n") +
@@ -399,7 +469,7 @@ figcaption { font-size: 0.85rem; opacity: 0.8; }
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem;
   border-bottom: 1px solid #8884; white-space: nowrap; }
-td.url { white-space: normal; }
+td.url, table.wrap td { white-space: normal; }
 td.url span { white-space: nowrap; }
 .scroll { overflow-x: auto; }
 details { margin: 0.5rem 0; }

@@ -58,6 +58,57 @@ export const lookasideSeries = (host: string, key: string) =>
 export const oldLookasideSeries = (host: string) => `lookaside:${host}`;
 export const originSeries = (origin: string) => `origin:${origin}`;
 
+/*
+ * What became of each DoH request to a lookaside name, by kind, counted
+ * as queries in a series of its own per name and kind. The kinds are a
+ * fixed list, so the series are few; nothing about the request itself
+ * is kept.
+ */
+export const OUTCOMES = {
+	"answered": "Answered by the origin",
+	"refused-consent": "REFUSED: no consent",
+	"refused-transfer": "REFUSED: zone transfer",
+	"servfail-origin": "SERVFAIL: the origin did not answer",
+	"servfail-address": "SERVFAIL: no usable origin address",
+	"servfail-limit": "SERVFAIL: the hourly limit",
+	"rate-client": "HTTP 429: the client's rate limit",
+	"rate-origin": "HTTP 429: the origin's connection limit",
+	"unavailable": "HTTP 503: a limiter cannot be reached",
+	"bad-request": "HTTP 4xx: not a DoH query kereru takes",
+	"internal-error": "HTTP 500: an internal error",
+} as const;
+export type Outcome = keyof typeof OUTCOMES;
+
+export const outcomeSeries = (host: string, o: Outcome) =>
+    `outcome:${host}:${o}`;
+
+export interface OutcomeTotals {
+	label: string;			/* "the last hour" and so on */
+	counts: Record<Outcome, number>;
+}
+
+/* Each outcome's total for the last hour, day and week. */
+export function outcomeTotals(rows: Row[], host: string,
+    nowMinute: number): OutcomeTotals[] {
+	const spans = [["the last hour", 60], ["the last day", 1440],
+	    ["the last week", HISTORY_DAYS * 1440]] as const;
+	const out = spans.map(([label]) => ({ label, counts: Object.fromEntries(
+	    Object.keys(OUTCOMES).map((k) => [k, 0])) as Record<Outcome,
+	    number> }));
+	const prefix = `outcome:${host}:`;
+	for (const r of rows) {
+		const age = nowMinute - r.minute;
+		const k = r.series.slice(prefix.length);
+		if (!r.series.startsWith(prefix) || !(k in OUTCOMES) || age < 0)
+			continue;
+		spans.forEach(([, m], i) => {
+			if (age < m)
+				out[i].counts[k as Outcome] += r.queries;
+		});
+	}
+	return out;
+}
+
 const zero = (): Counts => ({ queries: 0, earlyData: 0,
     originQueries: 0, connections: 0 });
 

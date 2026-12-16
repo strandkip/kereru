@@ -38,6 +38,13 @@ people's messages.
 - Anything over HTTPS that is not a DoH query gets a description of
   what this is, as HTML for browsers and plain text for programs, at
   `/` and `/llms.txt`, including the lookaside's configuration.
+- It says how it is doing on the same page: one line near the top
+  for the last hour, then, folded away further down, what became of
+  requests over the last hour, day and week (answered, refused,
+  SERVFAIL, HTTP 429, 503 or 500, and why), and the last 20 errors
+  inside kereru or the services it uses. An error kereru did not
+  expect gets HTTP 500 with the error's class and message, so that the
+  client sees it too.
 
 Each origin's addresses come from its own A and AAAA records, looked
 up through the validating resolver with the consent record and
@@ -90,7 +97,10 @@ in memory total the service's queries per hour and each origin's
 connections per second, and pool objects count their connections and
 the queries on them. For the front page's graphs, one object stores
 totals per minute for a week: queries taken, how many came as 0-RTT early data, and queries sent to the
-origin with the connections they went over. No client addresses and
+origin with the connections they went over, and what became of each
+request to each lookaside name, by kind. Another keeps the last 20
+internal errors: when, where in kereru, and the error's class and
+message. No client addresses and
 no names asked about are kept anywhere. Cloudflare keeps its own aggregate request
 counts for the service, which kereru cannot switch off.
 

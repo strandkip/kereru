@@ -22,10 +22,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Env, type PoolCall, type PoolResult, State, brokenWhy,
-    fromBase64url, handleRequest } from "../src/app.ts";
+    fromBase64url, handleRequest, outcome } from "../src/app.ts";
 import { Window } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
-import { type Row, view } from "../src/history.ts";
+import { type Row, outcomeTotals, view } from "../src/history.ts";
+import type { ErrorNote } from "../src/errors.ts";
 import { ConfigError, addressBytes, parseConfig } from "../src/config.ts";
 import type { Stored } from "../src/consent.ts";
 import { O_COOKIE, O_EDE, O_PADDING, layout, options, readName, setId } from
@@ -91,6 +92,10 @@ function setup(o: { config?: string; resolver?: FakeNet["resolver"];
 	    st);
 	return { net, env, st, post, get };
 }
+
+/* Where the errors an isolate noted came from. */
+const noted = (st: State) => st.notes.take(Infinity)?.map((n) => n.where) ??
+    [];
 
 const body = async (r: Response) => new Uint8Array(await r.arrayBuffer());
 
@@ -167,7 +172,9 @@ test("bad answers are tried at most twice, then SERVFAIL", async () => {
 		r[1] ^= 1;	/* wrong ID */
 		return r;
 	} });
-	const a = await body(await post(msg({ id: 1 })));
+	const ra = await post(msg({ id: 1 }));
+	assert.equal(outcome(ra), "servfail-origin");
+	const a = await body(ra);
 	assert.equal(net.sent.length, 2);
 	assert.notEqual(net.sent[0].address, net.sent[1].address);
 	assert.equal(a[3] & 0x0f, 2);
@@ -319,7 +326,9 @@ test("the origin's addresses come from its A and AAAA records", async () => {
 	assert.doesNotMatch(t, /"addresses"/);
 	/* None usable: consent stands, but the query gets SERVFAIL. */
 	const none = setup({ resolver: (q) => consent(q, { a: ["127.0.0.1"] }) });
-	const n = await body(await none.post(msg({ additional: [opt([])] })));
+	const rn = await none.post(msg({ additional: [opt([])] }));
+	assert.equal(outcome(rn), "servfail-address");
+	const n = await body(rn);
 	assert.equal(n[3] & 0x0f, 2);
 	assert.deepEqual(ede(n), { code: 22, text: "127.0.0.1 is " +
 	    "special-purpose" });
@@ -452,6 +461,7 @@ test("the origin's connection limit gives 429, and fails closed", async () => {
 		assert.equal((await s.post(msg({}))).status, 200);
 	const r = await s.post(msg({}));
 	assert.equal(r.status, 429);
+	assert.equal(outcome(r), "rate-origin");
 	assert.equal(r.headers.get("retry-after"), "1");
 	assert.equal(s.net.sent.length, 3);
 	/* A retry needs a token too. */
@@ -466,6 +476,8 @@ test("the origin's connection limit gives 429, and fails closed", async () => {
 	    get: () => ({ lease: async () => { throw new Error("no DO"); } }) } } });
 	const r3 = await down.post(msg({}));
 	assert.equal(r3.status, 503);
+	assert.equal(outcome(r3), "unavailable");
+	assert.deepEqual(noted(down.st), ["the origin's connection limiter"]);
 	assert.equal(down.net.sent.length, 0);
 });
 
@@ -508,7 +520,10 @@ test("a counter that cannot be reached closes the isolate for a minute",
 	for (let i = 0; i < 99; i++)
 		await s.post(msg({}));
 	const sent = s.net.sent.length;
-	const a = await body(await s.post(msg({ additional: [opt([])] })));
+	const ra = await s.post(msg({ additional: [opt([])] }));
+	assert.equal(outcome(ra), "servfail-limit");
+	assert.deepEqual(noted(s.st), ["the service's query counter"]);
+	const a = await body(ra);
 	assert.equal(a[3] & 0x0f, 2);
 	assert.equal(ede(a)?.code, 23);
 	assert.match(ede(a)?.text ?? "", /counter cannot be reached/);
@@ -677,6 +692,7 @@ test("with a pool, queries go through the address's pool object", async () => {
 	assert.equal((await s.post(msg({}))).status, 429);
 	result = () => ({ ok: false, kind: "limiter", why: "no DO" });
 	assert.equal((await s.post(msg({}))).status, 503);
+	assert.deepEqual(noted(s.st), ["the origin's connection limiter"]);
 	result = () => ({ ok: false, kind: "busy", why: "full" });
 	let rr2 = await s.post(msg({}));
 	assert.equal(rr2.status, 200);
@@ -702,6 +718,7 @@ test("with a pool, queries go through the address's pool object", async () => {
 	assert.equal((await body(r3))[3] & 0x0f, 0);
 	assert.equal(s.net.sent.length, 1);
 	assert.equal(calls.length, before);
+	assert.deepEqual(noted(s.st), ["a pool object (the query went direct)"]);
 });
 
 test("without a pool in the configuration, the pool objects go unused",
@@ -818,6 +835,8 @@ test("counts go to History in batches, after the response", async () => {
 				},
 				view: async (la: string, or: string) =>
 				    view(stored, la, or, Math.floor(clock() / 60_000)),
+				outcomes: async (host: string) => outcomeTotals(stored,
+				    host, Math.floor(clock() / 60_000)),
 			};
 		},
 	};
@@ -835,17 +854,20 @@ test("counts go to History in batches, after the response", async () => {
 		    earlyData: 0, originQueries: 0, connections: 0 },
 		{ series: "origin:ns1.example.org.", minute, queries: 0,
 		    earlyData: 0, originQueries: 1, connections: 1 },
+		{ series: "outcome:doh.example.net:answered", minute, queries: 1,
+		    earlyData: 0, originQueries: 0, connections: 0 },
 	]);
 	/* Within the second, held back; then sent together. */
 	await post(msg({}));
 	await post(msg({}));
 	await Promise.all(waits);
-	assert.equal(stored.length, 2);
+	assert.equal(stored.length, 3);
 	s.net.clock += 1_000;
 	fail = true;
 	await post(msg({}));
 	await Promise.all(waits);
-	assert.equal(stored.length, 2);
+	assert.equal(stored.length, 3);
+	assert.deepEqual(noted(s.st), ["History, the counts over time"]);
 	/* What failed to go is sent with the next batch. */
 	fail = false;
 	s.net.clock += 1_000;
@@ -926,6 +948,8 @@ test("one name, two origins: each its own addresses, consent and counts",
 			add: async (rows: Row[]) => { stored.push(...rows); },
 			view: async (la: string, or: string) =>
 			    view(stored, la, or, Math.floor(s.net.clock / 60_000)),
+			outcomes: async (host: string) => outcomeTotals(stored, host,
+			    Math.floor(s.net.clock / 60_000)),
 		}),
 	};
 	const s = setup({ config, resolver, env: { HISTORY } });
@@ -952,7 +976,9 @@ test("one name, two origins: each its own addresses, consent and counts",
 	const series = [...new Set(stored.map((x) => x.series))].sort();
 	assert.deepEqual(series, ["lookaside:doh.example.net/ns1.example.org",
 	    "lookaside:doh.example.net/ns2.example.com",
-	    "origin:ns1.example.org.", "origin:ns2.example.com."]);
+	    "origin:ns1.example.org.", "origin:ns2.example.com.",
+	    "outcome:doh.example.net:answered",
+	    "outcome:doh.example.net:refused-consent"]);
 	const t = await (await s.get("/llms.txt")).text();
 	assert.match(t, /ns1\.example\.org\/dns-query\{\?dns\} \| yes \| ns1\.example\.org \|\n\| https:\/\/doh\.example\.net\/ns2\.example\.com\/dns-query\{\?dns\} \| yes \| ns2\.example\.com \|/);
 	assert.match(t, /\n## More Information\n\n### Configuration\n[^]*\n### Origin server ns1\.example\.org\n[^]*\n### Origin server ns2\.example\.com\n/);
@@ -966,7 +992,7 @@ test("one name, two origins: each its own addresses, consent and counts",
 	    .text();
 	/* Two charts for each origin, and two for the server as a whole. */
 	assert.equal(h.match(/<svg viewBox/g)?.length, 6);
-	assert.match(h, /\.<\/p>\n<p>In the last week: 3 queries received over DoH, 0 of them as 0-RTT early data; 2 sent to origins over 2 connections, 1 per connection\.<\/p>\n<figure>/);
+	assert.match(h, /\.<\/p>\n<p>In the last week: 3 queries received over DoH, 0 of them as 0-RTT early data; 2 sent to origins over 2 connections, 1 per connection\.<\/p>\n<p>In the last hour: 1 DoH request, 1 answered by origins, 0 not \(0 of them internal errors\)\. The record of internal errors is not available just now\. See Outcomes and Recent Errors below\.<\/p>\n<figure>/);
 });
 
 test("the front page asks at most 24 pool objects, over all origins",
@@ -1004,6 +1030,8 @@ test("a name with one origin counts the rows stored under its old name",
 				add: async (rows: Row[]) => { stored.push(...rows); },
 				view: async (la: string | string[], or: string) =>
 				    view(stored, la, or, minute(s)),
+				outcomes: async (host: string) => outcomeTotals(stored,
+				    host, minute(s)),
 			}),
 		};
 		const s = setup({ config, env: { HISTORY } });
@@ -1102,9 +1130,12 @@ test("isolates share consent verdicts through the Consent object",
 	assert.match(await pageAs(new State()), /\| unknown \|/);
 	/* Without the object, each isolate looks for itself, as before. */
 	down = true;
-	const r = await postAs(new State());
+	const lone = new State();
+	const r = await postAs(lone);
 	assert.equal(r.status, 200);
 	assert.equal(n(), 12);
+	assert.deepEqual(noted(lone), ["the shared consent verdicts",
+	    "the shared consent verdicts"]);
 	assert.match(await pageAs(new State()), /\| unknown \|/);
 });
 
@@ -1192,4 +1223,169 @@ test("a location hint places the origin's pool objects and limiter",
 	    [["pool", "pool:ns1.example.org.:192.0.2.53:53:0", undefined]]);
 	assert.equal(got[0].call?.locationHint, undefined);
 	assert.ok(!("locationHint" in (got[0].call ?? {})));
+});
+
+/* A History and an Errors that keep what they are given, in memory. */
+function stores(clock: () => number) {
+	const rows: Row[] = [];
+	const notes: ErrorNote[] = [];
+	const minute = () => Math.floor(clock() / 60_000);
+	const HISTORY: Env["HISTORY"] = {
+		idFromName: (n: string) => n,
+		get: () => ({
+			add: async (r: Row[]) => { rows.push(...r); },
+			view: async (la: string | string[], or: string) =>
+			    view(rows, la, or, minute()),
+			outcomes: async (host: string) => outcomeTotals(rows, host,
+			    minute()),
+		}),
+	};
+	const ERRORS: Env["ERRORS"] = {
+		idFromName: (n: string) => n,
+		get: () => ({
+			add: async (n: ErrorNote[]) => { notes.push(...n); },
+			list: async () => notes,
+		}),
+	};
+	return { rows, notes, HISTORY, ERRORS };
+}
+
+test("what became of each DoH request is counted, by outcome", async () => {
+	let limit: "ok" | "over" | "throw" = "ok";
+	const waits: Promise<unknown>[] = [];
+	let clock = 0;
+	const kept = stores(() => clock);
+	const s = setup({ env: { HISTORY: kept.HISTORY, ERRORS: kept.ERRORS,
+	    LIMITER: { limit: async () => {
+		if (limit === "throw")
+			throw new Error("the limiter is out to lunch");
+		return { success: limit === "ok" };
+	    } } } });
+	clock = s.net.clock;
+	const go = (path: string, init: RequestInit = {}) => handleRequest(
+	    new Request(`https://${HOST}${path}`, init), s.env, s.net, s.st,
+	    (p) => waits.push(p));
+	const q = (m: Uint8Array) => go(`${DOH}?dns=${b64url(m)}`);
+	const before = await (await go("/llms.txt")).text();
+	assert.match(before, /In the last hour: 0 DoH requests, 0 answered by origins, 0 not \(0 of them internal errors\)\. No internal errors are recorded\./);
+	assert.match(before, /### Recent Errors\n\n[^#|]*None are recorded\./);
+	assert.equal((await q(msg({}))).status, 200);
+	assert.equal((await q(msg({}))).status, 200);
+	assert.equal(ede(await body(await q(msg({ qtype: 252,
+	    additional: [opt([])] }))))?.code, 18);
+	assert.equal((await go(DOH)).status, 400);
+	assert.equal((await go("/nowhere.example/dns-query")).status, 404);
+	limit = "over";
+	assert.equal((await q(msg({}))).status, 429);
+	limit = "throw";
+	const r = await q(msg({}));
+	assert.equal(r.status, 503);
+	assert.equal(r.headers.get("retry-after"), "1");
+	limit = "ok";
+	/* Not a lookaside name, and pages: not counted. */
+	await handleRequest(new Request(`https://other.example.net${DOH}`),
+	    s.env, s.net, s.st, (p) => waits.push(p));
+	await go("/llms.txt");
+	s.net.clock += 1_000;
+	clock = s.net.clock;
+	await go("/");
+	await Promise.all(waits);
+	const totals = outcomeTotals(kept.rows, HOST,
+	    Math.floor(clock / 60_000))[0].counts;
+	assert.deepEqual(Object.fromEntries(Object.entries(totals)
+	    .filter(([, n]) => n > 0)), { "answered": 2,
+	    "refused-transfer": 1, "bad-request": 2, "rate-client": 1,
+	    "unavailable": 1 });
+	assert.deepEqual(kept.rows.filter((x) => !x.series.startsWith(
+	    `outcome:${HOST}:`) && x.series.startsWith("outcome:")), []);
+	/* The limiter's failure was noted, and nothing about the request. */
+	assert.equal(kept.notes.length, 1);
+	assert.equal(kept.notes[0].where, "the client rate limiter");
+	assert.equal(kept.notes[0].what, "Error: the limiter is out to lunch");
+	assert.doesNotMatch(JSON.stringify([kept.notes, kept.rows]),
+	    /www\.example\.org|192\.0\.2/);
+	const t = await (await go("/llms.txt")).text();
+	assert.match(t, /In the last hour: 7 DoH requests, 2 answered by origins, 5 not \(0 of them internal errors\)\. The last internal error was at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\. See Outcomes and Recent Errors below\./);
+	assert.match(t, /\n### Outcomes\n\n\| Outcome \| Last hour \| Last day \| Last week \|\n\| --- \| --- \| --- \| --- \|\n\| Answered by the origin \| 2 \| 2 \| 2 \|\n/);
+	assert.match(t, /\| REFUSED: zone transfer \| 1 \| 1 \| 1 \|/);
+	assert.match(t, /\| HTTP 503: a limiter cannot be reached \| 1 \| 1 \| 1 \|/);
+	assert.match(t, /\n### Recent Errors\n\n\| When \(UTC\) \| Where \| Error \|\n\| --- \| --- \| --- \|\n\| \d{4}-[^|]+Z \| the client rate limiter \| Error: the limiter is out to lunch \|\n/);
+	const h = await (await go("/", { headers: { accept: "text/html" } }))
+	    .text();
+	assert.match(h, /<details id="outcomes">\n<summary><h3>Outcomes<\/h3><\/summary>/);
+	assert.match(h, /<details id="errors">\n<summary><h3>Recent Errors<\/h3><\/summary>\n<div class="scroll"><table class="wrap">/);
+});
+
+test("an uncaught error is a 500 that names it, and is noted", async () => {
+	const waits: Promise<unknown>[] = [];
+	const kept = stores(() => 0);
+	const s = setup({ env: { HISTORY: kept.HISTORY, ERRORS: kept.ERRORS } });
+	const env = { ...s.env };
+	Object.defineProperty(env, "CONSENT", { get: () => {
+		throw new TypeError("no such thing");
+	} });
+	const r = await handleRequest(new Request(`https://${HOST}${DOH}?dns=` +
+	    b64url(msg({}))), env, s.net, s.st, (p) => waits.push(p));
+	assert.equal(r.status, 500);
+	assert.equal(r.headers.get("cache-control"), "no-store");
+	assert.equal(await r.text(),
+	    "kereru: internal error (TypeError: no such thing)\n");
+	await Promise.all(waits);
+	assert.deepEqual(kept.notes.map((n) => [n.where, n.what]),
+	    [["a request", "TypeError: no such thing"]]);
+	assert.ok(kept.rows.some((x) => x.series ===
+	    `outcome:${HOST}:internal-error` && x.queries === 1));
+	/* Within ERRORS_FLUSH_MS, a second error waits for the next report. */
+	const first = s.net.clock;
+	s.net.clock += 5_000;
+	await handleRequest(new Request(`https://${HOST}${DOH}?dns=` +
+	    b64url(msg({}))), env, s.net, s.st, (p) => waits.push(p));
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 1);
+	s.net.clock += 10_000;
+	await handleRequest(new Request(`https://${HOST}/`), s.env, s.net, s.st,
+	    (p) => waits.push(p));
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 2);
+	const iso = (ms: number) => new Date(ms).toISOString()
+	    .replace(/\.\d{3}Z$/, "Z");
+	const page = await (await handleRequest(new Request(
+	    `https://${HOST}/llms.txt`), s.env, s.net, s.st)).text();
+	assert.ok(page.includes(`The last internal error was at ` +
+	    `${iso(first + 5_000)}.`));
+	assert.ok(page.includes(`| ${iso(first + 5_000)} | a request | ` +
+	    `TypeError: no such thing |\n| ${iso(first)} | a request |`));
+	/* The page says so, without either store. */
+	const t = await (await setup().get("/llms.txt")).text();
+	assert.match(t, /Counts of what became of requests are not available just now\. The record of internal errors is not available just now\./);
+	assert.match(t, /### Recent Errors\n\n[^#]*The record is not available just now\./);
+});
+
+test("errors that Errors could not take go with the next report",
+    async () => {
+	const waits: Promise<unknown>[] = [];
+	const kept = stores(() => 0);
+	let down = true;
+	const ERRORS: Env["ERRORS"] = { idFromName: (n: string) => n,
+	    get: (id: unknown) => ({
+		add: async (n: ErrorNote[]) => {
+			if (down)
+				throw new Error("no Errors object");
+			return kept.ERRORS?.get(id).add(n);
+		},
+		list: async () => kept.notes,
+	    }) };
+	const s = setup({ env: { ERRORS, LIMITER: { limit: async () => {
+		throw new Error("limiter down");
+	    } } } });
+	const go = () => handleRequest(new Request(`https://${HOST}${DOH}?dns=` +
+	    b64url(msg({}))), s.env, s.net, s.st, (p) => waits.push(p));
+	assert.equal((await go()).status, 503);
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 0);
+	down = false;
+	s.net.clock += 10_000;
+	await go();
+	await Promise.all(waits);
+	assert.equal(kept.notes.length, 2);
 });
