@@ -1,0 +1,14 @@
+# What this repository is and where it stands, for its GitHub
+# description and topics and for https://github.com/strandkip. Keep it
+# true: change it in the same pull request as the work that changes it.
+# The keys are described in tools/profile in strandkip/conventions.
+rank: 80
+description: A DNS over HTTPS lookaside server for authoritative DNS, for experiments with draft-johani-dnsop-transport-signaling.
+state: live
+homepage: https://doh.strandkip.nl
+note: Standing in for one test name server.
+agents: a DNS over HTTPS lookaside server for authoritative DNS on
+agents: Cloudflare Workers, for experiments with
+agents: draft-johani-dnsop-transport-signaling. Each instance stands in
+agents: for one origin name server, and answers only while the origin
+agents: publishes an `_dns` SVCB record naming it.
