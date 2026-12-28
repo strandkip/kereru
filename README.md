@@ -93,7 +93,7 @@ for an HTTP cache in between. The front page lists those in force.
 
 Nothing is kept. No queries, answers or addresses are logged or
 stored: Workers Logs are off and nothing is written anywhere. A rate
-limiter counts requests per client address, or per IPv6 /64, for a
+limiter counts requests per client, an IPv4 address or an IPv6 /64, for a
 minute, and counters
 in memory total the service's queries per hour and each origin's
 connections per second, and pool objects count their connections and

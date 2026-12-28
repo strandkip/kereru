@@ -358,9 +358,9 @@ function tail(a: About): Section[] {
 	const out: [string, string[]][] = [];
 	out.push(["Data Retention", [
 		"Nothing: no queries, answers or addresses are logged or " +
-		"stored. A rate limiter counts requests per client address for a " +
-		"minute, a counter totals queries per hour, and pool objects " +
-		"count their connections and queries. The last consent " +
+		"stored. A rate limiter counts requests per client, an IPv4 " +
+		"address or an IPv6 /64, for a minute, a counter totals " +
+		"queries per hour, and pool objects count their connections and queries. The last consent " +
 		"verdict for each origin is kept, and dropped a day after it " +
 		"lapses. What became of requests is counted per minute, and " +
 		"the last few internal errors are kept, without anything " +
