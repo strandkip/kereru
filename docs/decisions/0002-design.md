@@ -395,7 +395,8 @@ idle timeout, if the origin gave one.
   written.
 - **When the origin closes first,** as RFC 7766 allows at any time,
   unanswered queries are sent once more on another session; a query
-  already retried fails.
+  already retried fails, and so does one whose own answer did not match
+  it, which could take the next session down as well.
 - **Timeouts.** Each query has a deadline (default 2 seconds). On
   expiry it fails, its ID stays reserved until the session closes (so
   a late answer cannot match a new query), and several expiries in a
@@ -444,8 +445,10 @@ for, so it cannot be pointed at arbitrary servers on the Internet, and
 DoH runs over TCP, so it cannot be spoofed or used to amplify. What
 remains is protecting the origin, and the bill:
 
-- **Per client address:** a Workers rate limiting binding, keyed on
-  `CF-Connecting-IP`, 600 queries a minute (resolvers are large
+- **Per client:** a Workers rate limiting binding, keyed on
+  `CF-Connecting-IP`, or on the /64 it is in for IPv6, since one host
+  can use all of a /64: 600 queries a minute, and as many views of the
+  pages, counted apart (resolvers are large
   clients, and public resolvers share addresses). Over it: 429 with
   `Retry-After`. Every client reaches the origin from Cloudflare's
   egress addresses, so this also keeps one heavy client from tripping
@@ -465,8 +468,9 @@ remains is protecting the origin, and the bill:
   answer, so that resolvers neither cache it as a failure for the name
   nor hold it against the name server. If the limiter cannot be
   reached, the proxy fails closed with HTTP 503.
-- **Per isolate:** at most 32 origin connections open at once; beyond
-  that, SERVFAIL rather than queueing.
+- **Per isolate:** at most 32 connections open at once to each origin,
+  so that a slow origin does not hold up the others; beyond that,
+  SERVFAIL rather than queueing.
 - **Service-wide:** a ceiling per hour in a Durable Object, as
   korimako's audit counter, checked once per 100 queries per isolate,
   not per query. Over it: SERVFAIL with EDE 23 until the hour turns.

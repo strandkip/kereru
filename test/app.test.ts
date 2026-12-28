@@ -22,8 +22,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Env, type PoolCall, type PoolResult, State, brokenWhy,
-    fromBase64url, handleRequest, outcome } from "../src/app.ts";
-import { Window } from "../src/lease.ts";
+    clientKey, fromBase64url, handleRequest, outcome } from "../src/app.ts";
+import { Tokens, Window, batchFor } from "../src/lease.ts";
 import type { PoolStats } from "../src/pool.ts";
 import { type Row, outcomeTotals, view } from "../src/history.ts";
 import type { ErrorNote } from "../src/errors.ts";
@@ -1388,4 +1388,115 @@ test("errors that Errors could not take go with the next report",
 	await go();
 	await Promise.all(waits);
 	assert.equal(kept.notes.length, 2);
+});
+
+test("a client is an IPv4 address or an IPv6 /64", async () => {
+	assert.equal(clientKey("192.0.2.1"), "192.0.2.1");
+	assert.equal(clientKey(null), "unknown");
+	assert.equal(clientKey("2001:db8:1:2:3:4:5:6"),
+	    clientKey("2001:db8:1:2:ffff::1"));
+	assert.notEqual(clientKey("2001:db8:1:2::1"),
+	    clientKey("2001:db8:1:3::1"));
+	assert.equal(clientKey("not:an:address"), "not:an:address");
+	const keys: string[] = [];
+	const { get } = setup({ env: { LIMITER: { limit: async (o) => {
+		keys.push(o.key);
+		return { success: false };
+	} } } });
+	const headers = { "cf-connecting-ip": "2001:db8:1:2::1" };
+	assert.equal((await get(`${DOH}?dns=${b64url(msg({}))}`,
+	    { headers })).status, 429);
+	/* The pages ask Durable Objects too, and are counted apart. */
+	assert.equal((await get("/", { headers })).status, 429);
+	assert.equal((await get("/llms.txt", { headers })).status, 429);
+	assert.deepEqual(keys, ["2001:db8:1:2::/64", "page:2001:db8:1:2::/64",
+	    "page:2001:db8:1:2::/64"]);
+});
+
+test("a burst does not lease tokens it will not spend", async () => {
+	const w = new Window();
+	const t = new Tokens();
+	let used = 0;
+	const lease = async (_o: string, want: number, limit: number) => {
+		const l = w.lease(0, want, limit);
+		used += l.granted;
+		return l;
+	};
+	const got = await Promise.all(Array.from({ length: 20 }, () =>
+	    t.take("ns1.example.org.", 100, 0, lease)));
+	assert.ok(got.every((x) => x));
+	assert.equal(used, 19 + batchFor(100));
+	/* What is left of the batch is spent before more is asked for. */
+	for (let i = 1; i < batchFor(100); i++)
+		assert.ok(await t.take("ns1.example.org.", 100, 0, lease));
+	assert.equal(used, 19 + batchFor(100));
+});
+
+test("a zone transfer with octets after it is refused too", async () => {
+	const { net, post } = setup();
+	const q = msg({ qname: "example.org", qtype: 252 });
+	const r = await post(Uint8Array.from([...q, 0]));
+	assert.equal((await body(r))[3] & 0x0f, 5);
+	assert.equal(net.sent.length, 0);
+});
+
+test("a slow origin does not use up another's connections", async () => {
+	const never = new Promise<Uint8Array>(() => {});
+	const s = setup({ config: JSON.stringify({ lookaside: { [HOST]: {
+	    origins: { "ns1.example.org": {}, "ns2.example.com": {} } } },
+	    contact: "hostmaster@example.org" }),
+	    origin: (q, a) => a === "198.51.100.54" ? never : reply(q) });
+	const ask = (o: string) => s.get(`/${o}/dns-query?dns=` +
+	    b64url(msg({})));
+	const count = () => s.net.sent.filter((x) =>
+	    x.address === "198.51.100.54").length;
+	const slow = Array.from({ length: 40 }, () => ask("ns2.example.com"));
+	/* All at once, so that a limit checked before a wait would leak. */
+	const over = await Promise.race(slow);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal((await body(over))[3] & 0x0f, 2);
+	assert.equal(count(), 32);
+	const r = await ask("ns1.example.org");
+	assert.equal((await body(r))[3] & 0x0f, 0);
+});
+
+test("a consent lookup that never ends is not waited for for ever", async () => {
+	let hang = true;
+	const kept: Promise<unknown>[] = [];
+	const net = new FakeNet((q) => reply(q), (q) => hang ?
+	    new Promise<Uint8Array>(() => {}) : consent(q));
+	const st = new State();
+	const ask = () => handleRequest(new Request(`https://${HOST}${DOH}?dns=` +
+	    b64url(msg({}))), { KERERU_CONFIG: CONFIG }, net, st,
+	    (p) => { kept.push(p); });
+	void ask();
+	await new Promise((r) => setTimeout(r, 0));
+	/* The Worker is told to see the shared lookup through. */
+	assert.equal(kept.length, 1);
+	hang = false;
+	net.clock += 10_000;
+	assert.equal((await ask()).status, 200);
+});
+
+test("a stored verdict made without AD is not used once AD is asked for", async () => {
+	const store = new Map<string, Stored>();
+	const env: Partial<Env> = { CONSENT: {
+		idFromName: (n: string) => n,
+		get: () => ({
+			get: async (keys: string[]) => Object.fromEntries(keys
+			    .filter((k) => store.has(k)).map((k) => [k,
+			    store.get(k) as Stored])),
+			put: async (k: string, v: Stored) => { store.set(k, v); },
+		}),
+	} };
+	const rcodeOf = async (ad: boolean) => {
+		const s = setup({ env, config: JSON.stringify({ lookaside: {
+		    [HOST]: { origins: { "ns1.example.org": {
+		    requireAuthenticData: ad } } } },
+		    contact: "hostmaster@example.org" }) });
+		return (await body(await s.post(msg({}))))[3] & 0x0f;
+	};
+	assert.equal(await rcodeOf(false), 0);
+	assert.equal(store.size, 1);
+	assert.equal(await rcodeOf(true), 5);
 });

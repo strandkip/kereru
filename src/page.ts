@@ -358,7 +358,7 @@ function tail(a: About): Section[] {
 	const out: [string, string[]][] = [];
 	out.push(["Data Retention", [
 		"Nothing: no queries, answers or addresses are logged or " +
-		"stored. A rate limiter counts queries per client address for a " +
+		"stored. A rate limiter counts requests per client address for a " +
 		"minute, a counter totals queries per hour, and pool objects " +
 		"count their connections and queries. The last consent " +
 		"verdict for each origin is kept, and dropped a day after it " +
@@ -368,8 +368,8 @@ function tail(a: About): Section[] {
 		"for the service, which kereru cannot switch off.",
 	]]);
 	out.push(["Limits", [
-		`${QUERIES_PER_MINUTE} queries a minute per client address; ` +
-		"over that, HTTP 429. Zone transfers (AXFR, IXFR) are refused.",
+		`${QUERIES_PER_MINUTE} queries a minute per client, an IPv4 ` +
+		"address or an IPv6 /64; over that, HTTP 429. Zone transfers (AXFR, IXFR) are refused.",
 	]]);
 	out.push(["Problems and suggestions", [
 		`GitHub issues or pull requests at ${REPOSITORY}, or mail to ` +

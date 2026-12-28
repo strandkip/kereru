@@ -71,11 +71,19 @@ export type Leaser = (origin: string, want: number, perSecond: number) =>
 
 export class Tokens {
 	private held = new Map<string, { left: number; until: number }>();
+	/* Origins a batch has been asked for, and until when to believe it. */
+	private asking = new Map<string, number>();
 
 	/*
 	 * Takes one token for the origin, asking for a batch if none are
 	 * held. Resolves to false if the origin's limit for this second is
 	 * reached. Rejects if the leaser does.
+	 *
+	 * While one query's batch is on its way, others ask for one token
+	 * each, their own: a burst that each asked for a batch would use up
+	 * the origin's limit on tokens no one spends. They do not wait for
+	 * the first query's batch, since the runtime may drop that query,
+	 * and its waiting with it, if its client goes away.
 	 */
 	async take(origin: string, perSecond: number, nowMs: number,
 	    leaser: Leaser): Promise<boolean> {
@@ -84,13 +92,22 @@ export class Tokens {
 			h.left--;
 			return true;
 		}
-		const l = await leaser(origin, batchFor(perSecond), perSecond);
-		if (l.granted === 0) {
-			this.held.delete(origin);
-			return false;
+		const first = nowMs >= (this.asking.get(origin) ?? 0);
+		if (first)
+			this.asking.set(origin, nowMs + 1000);
+		let l: Lease;
+		try {
+			l = await leaser(origin, first ? batchFor(perSecond) : 1,
+			    perSecond);
+		} finally {
+			if (first)
+				this.asking.delete(origin);
 		}
-		this.held.set(origin, { left: l.granted - 1,
-		    until: nowMs + l.validMs });
+		if (l.granted === 0)
+			return false;
+		if (l.granted > 1)
+			this.held.set(origin, { left: l.granted - 1,
+			    until: nowMs + l.validMs });
 		return true;
 	}
 }
