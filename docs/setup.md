@@ -13,7 +13,9 @@ kereru runs on Cloudflare Workers, on an account with Workers Paid
    add a rule for the branch `main`, so that a workflow on another branch
    cannot use the token. Under Environment secrets, add
    `CLOUDFLARE_API_TOKEN` (the token) and `CLOUDFLARE_ACCOUNT_ID` (on the
-   Worker's overview page).
+   Worker's overview page). If Secrets and variables, Actions, still has
+   repository secrets with these names, delete them once a deploy has
+   worked: a workflow on any branch can use those.
    From then on, the deploy job in `.github/workflows/ci.yml`
    deploys every push to `main` that passes the tests.
 3. **The configuration.** Write it in a file outside the repository,
