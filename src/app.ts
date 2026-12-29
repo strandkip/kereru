@@ -25,15 +25,16 @@
  */
 
 import { type Config, ConfigError, DOH_SUFFIX, type LocationHint,
-    type Lookaside, limiterName, parseConfig, poolName } from
+    type Lookaside, addressBytes, addressText, limiterName, parseConfig,
+    poolName } from
     "./config.ts";
 import { ConsentCache, type Shared, type Stored, withAddresses } from
     "./consent.ts";
 import { COUNT_BATCH, COUNTER_RETRY, QUERIES_PER_HOUR } from
     "./limits.ts";
-import { EDE_NETWORK_ERROR, EDE_NO_REACHABLE_AUTHORITY, EDE_PROHIBITED, HEADER, MAX_MESSAGE,
-    RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id, isResponse, layout,
-    localAnswer, minTtl, pad, setId, stripHopByHop } from "./msg.ts";
+import { EDE_NETWORK_ERROR, EDE_NO_REACHABLE_AUTHORITY, EDE_PROHIBITED,
+    HEADER, MAX_MESSAGE, RCODE_REFUSED, RCODE_SERVFAIL, T_AXFR, T_IXFR, id,
+    isResponse, localAnswer, minTtl, pad, questionType, setId, stripHopByHop } from "./msg.ts";
 import { type Lease, Tokens } from "./lease.ts";
 import { type Admit, OriginError, RateLimited, type Send, forward,
     perQuery } from "./origin.ts";
@@ -114,7 +115,7 @@ export type PoolResult = { ok: true; answer: Uint8Array } |
 function send(env: Env, st: State, t: Transport, la: Lookaside,
     admit: Admit | undefined): Send {
 	/* A connection of our own: one connection, one origin query. */
-	const direct = perQuery(t, admit, () => st.history.add(
+	const direct = perQuery(t, la.origin, admit, () => st.history.add(
 	    originSeries(la.origin), t.now(), { connections: 1,
 	    originQueries: 1 }));
 	const pools = env.POOLS;
@@ -295,7 +296,7 @@ async function admitted(env: Env, st: State, now: number):
 }
 
 async function answer(env: Env, st: State, t: Transport, named: Lookaside,
-    query: Uint8Array, early: boolean): Promise<Response> {
+    query: Uint8Array, early: boolean, wait: Wait): Promise<Response> {
 	let la = named;
 	const cfg = st.config;
 	if (cfg === undefined)
@@ -307,17 +308,12 @@ async function answer(env: Env, st: State, t: Transport, named: Lookaside,
 		return tag(dns(localAnswer(query, { rcode: RCODE_SERVFAIL, ede: {
 		    code: EDE_NETWORK_ERROR, text: closed } }), null),
 		    "servfail-limit");
-	const v = await st.consent.check(t, cfg, la, shared(env, st, t));
+	const v = await st.consent.check(t, cfg, la, shared(env, st, t), wait);
 	if (!v.ok)
 		return tag(dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
 		    code: EDE_PROHIBITED, text: v.reason } }), null),
 		    "refused-consent");
-	let qtype: number | undefined;
-	try {
-		qtype = layout(query).qtype;
-	} catch {
-		/* The origin will answer FORMERR. */
-	}
+	const qtype = questionType(query);
 	if (qtype === T_AXFR || qtype === T_IXFR)
 		return tag(dns(localAnswer(query, { rcode: RCODE_REFUSED, ede: {
 		    code: EDE_PROHIBITED,
@@ -465,11 +461,10 @@ async function poolStats(env: Env, la: Lookaside, budget: { n: number }):
  * waitUntil).
  */
 export async function handleRequest(req: Request, env: Env, t: Transport,
-    st: State, wait: (p: Promise<unknown>) => void = () => {}):
-    Promise<Response> {
+    st: State, wait: Wait = () => {}): Promise<Response> {
 	let r: Response;
 	try {
-		r = await respond(req, env, t, st);
+		r = await respond(req, env, t, st, wait);
 	} catch (e) {
 		/*
 		 * Nothing in kereru means to throw this far. Say so, with the
@@ -567,8 +562,42 @@ async function bounded(req: Request, max: number):
 	return out;
 }
 
-async function respond(req: Request, env: Env, t: Transport, st: State):
-    Promise<Response> {
+/* The Worker's waitUntil: work to see through after the response. */
+type Wait = (p: Promise<unknown>) => void;
+
+/*
+ * Who a request is counted against: an IPv4 address, or the /64 an
+ * IPv6 address is in, since one host can have all of a /64.
+ */
+export function clientKey(address: string | null): string {
+	if (address === null)
+		return "unknown";
+	const b = address.includes(":") ? addressBytes(address) : undefined;
+	return b === undefined || b.length !== 16 ? address :
+	    addressText(Uint8Array.from(b, (x, i) => i < 8 ? x : 0)) + "/64";
+}
+
+/* The per-client limit: a Response if the request is over it. */
+async function limited(req: Request, env: Env, t: Transport, st: State,
+    what: string): Promise<Response | undefined> {
+	if (env.LIMITER === undefined)
+		return undefined;
+	const key = what + clientKey(req.headers.get("cf-connecting-ip"));
+	try {
+		if ((await env.LIMITER.limit({ key })).success)
+			return undefined;
+	} catch (e) {
+		/* Fail closed, as the origin's limiter does. */
+		st.notes.note("the client rate limiter", e, t.now());
+		return text(503, "the rate limit cannot be checked; try again " +
+		    "shortly", { "retry-after": "1" });
+	}
+	return text(429, "rate limit exceeded; try again in a minute",
+	    { "retry-after": "60" });
+}
+
+async function respond(req: Request, env: Env, t: Transport, st: State,
+    wait: Wait): Promise<Response> {
 	st.load(env);
 	const url = new URL(req.url);
 	const host = url.hostname.toLowerCase();
@@ -610,21 +639,9 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 			return text(413, "a DNS message is at most 65535 octets");
 		if (query.length < HEADER || isResponse(query))
 			return text(400, "not a DNS query");
-		if (env.LIMITER !== undefined) {
-			const key = req.headers.get("cf-connecting-ip") ?? "unknown";
-			let ok: boolean;
-			try {
-				ok = (await env.LIMITER.limit({ key })).success;
-			} catch (e) {
-				/* Fail closed, as the origin's limiter does. */
-				st.notes.note("the client rate limiter", e, t.now());
-				return text(503, "the rate limit cannot be checked; " +
-				    "try again shortly", { "retry-after": "1" });
-			}
-			if (!ok)
-				return text(429, "rate limit exceeded; try again in a " +
-				    "minute", { "retry-after": "60" });
-		}
+		const no = await limited(req, env, t, st, "");
+		if (no !== undefined)
+			return no;
 		if (r === undefined)
 			return dns(localAnswer(query, { rcode: RCODE_SERVFAIL }), null);
 		/*
@@ -632,12 +649,16 @@ async function respond(req: Request, env: Env, t: Transport, st: State):
 		 * (0-RTT), which it accepts for GET only.
 		 */
 		return answer(env, st, t, r, query,
-		    req.headers.get("early-data") === "1");
+		    req.headers.get("early-data") === "1", wait);
 	}
 	if (url.pathname !== "/" && url.pathname !== "/llms.txt")
 		return text(404, "not found; see / for what this is");
 	if (req.method !== "GET" && req.method !== "HEAD")
 		return text(405, "use GET", { allow: "GET, HEAD" });
+	/* A page asks several Durable Objects, so it is limited too. */
+	const no = await limited(req, env, t, st, "page:");
+	if (no !== undefined)
+		return no;
 	const h = st.config?.lookaside.get(host);
 	const budget = { n: POOLS_SHOWN };
 	const las = h === undefined ? [] : [...h.origins.values()];

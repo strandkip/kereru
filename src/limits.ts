@@ -25,7 +25,10 @@
  * wrangler.jsonc, which must agree with QUERIES_PER_MINUTE.
  */
 
-/* DoH queries per client address, per minute (LIMITER). */
+/*
+ * DoH queries per client, per minute (LIMITER), and as many page views
+ * counted apart. A client is an IPv4 address or an IPv6 /64.
+ */
 export const QUERIES_PER_MINUTE = 600;
 
 /* Queries for the whole service, per hour (counter.ts). */
@@ -37,7 +40,7 @@ export const COUNT_BATCH = 100;
 /* How long an isolate stays closed when the counter cannot be reached. */
 export const COUNTER_RETRY = 60_000;
 
-/* TCP connections to origins open at once, per isolate. */
+/* TCP connections open at once to each origin, per isolate. */
 export const ORIGIN_CONNECTIONS = 32;
 
 /* How long to wait for an origin's answer, and how many tries. */

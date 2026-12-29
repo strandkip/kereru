@@ -79,10 +79,15 @@ interface Entry {
 	until: number;
 }
 
+/* How long a lookup is shared: the resolver's time limit, and some. */
+const LOOKUP_MS = RESOLVER_TIMEOUT_MS + 2000;
+
 /* A verdict and when it lapses, in milliseconds. */
 export interface Stored {
 	verdict: Verdict;
 	until: number;
+	/* Whether every answer had to be authentic (requireAuthenticData). */
+	authentic?: boolean;
 }
 
 export interface Shared {
@@ -144,7 +149,14 @@ export class ConsentCache {
 		});
 	}
 
-	check(t: Transport, cfg: Config, la: Lookaside, shared?: Shared):
+	/*
+	 * The verdict for an origin. Callers share one lookup, which is
+	 * the first one's: wait (the Worker's waitUntil) sees it through if
+	 * that client goes away, and no caller joins it once it has been
+	 * going on for longer than it should take.
+	 */
+	check(t: Transport, cfg: Config, la: Lookaside, shared?: Shared,
+	    wait: (p: Promise<unknown>) => void = () => {}):
 	    Promise<Verdict> {
 		const now = t.now();
 		const k = consentKey(la);
@@ -152,8 +164,7 @@ export class ConsentCache {
 		if (e !== undefined && now < e.until)
 			return e.verdict;
 		const entry: Entry = {
-			/* Until it settles, callers share the one lookup. */
-			until: Infinity,
+			until: now + LOOKUP_MS,
 			verdict: this.find(t, cfg, la, shared).then((s) => {
 				entry.until = s.until;
 				this.settled.set(k, s.verdict);
@@ -161,6 +172,7 @@ export class ConsentCache {
 			}),
 		};
 		this.entries.set(k, entry);
+		wait(entry.verdict.catch(() => {}));
 		return entry.verdict;
 	}
 
@@ -172,14 +184,16 @@ export class ConsentCache {
 			try {
 				const s = (await shared.get([k]))[k];
 				if (isStored(s) && t.now() < s.until &&
-				    s.until - t.now() <= CONSENT_MAX_S * 1000)
+				    s.until - t.now() <= CONSENT_MAX_S * 1000 &&
+				    (s.authentic === true || !la.requireAuthenticData))
 					return s;
 			} catch {
 				/* Look it up ourselves. */
 			}
 		}
 		const [verdict, ttl] = await lookup(t, cfg, la);
-		const s = { verdict, until: t.now() + ttl * 1000 };
+		const s = { verdict, until: t.now() + ttl * 1000,
+		    authentic: la.requireAuthenticData };
 		if (shared !== undefined)
 			await shared.put(k, s).catch(() => {});
 		return s;

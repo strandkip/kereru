@@ -218,18 +218,15 @@ test("IDs are fresh: none in flight, none given up on", async () => {
 
 test("an answer to nothing we asked closes the session", async () => {
 	const s = setup();
-	const a = s.pool.query(q("a.example.org"));
+	const a = rejects(s.pool.query(q("a.example.org")), "origin");
 	await flush();
 	const f = s.conns[0].frames;
-	/* The right ID, the wrong question. */
+	/* The right ID, the wrong question: that query is not tried again. */
 	s.conns[0].send(reply(setId(q("x.example.org"), id(f[0]))));
 	assert.equal(s.conns[0].closed, true);
 	await flush();
-	/* The query is tried once more, on a new session. */
-	assert.equal(s.conns.length, 2);
-	s.conns[1].answer(0);
-	assert.deepEqual(Array.from(await a),
-	    Array.from(reply(s.conns[1].frames[0])));
+	await a;
+	assert.equal(s.conns.length, 1);
 	/* An unknown ID closes it too, and a second loss fails the query. */
 	const b = s.pool.query(q("b.example.org"));
 	await flush();
@@ -703,4 +700,70 @@ test("the pool counts connections, queries and why sessions closed",
 	assert.deepEqual(s.pool.stats(), { since: zero.since, open: 0,
 	    opened: 7, queries: 13, answered: 4, retried: 3, closed: { idle: 1,
 	    drained: 1, origin: 2, bad: 1, unanswered: 1, write: 1 } });
+});
+
+test("a query too long for keepalive goes as it is, framed right", async () => {
+	/* FakeConn checks each frame's length against its prefix. */
+	const { pool, conns } = setup();
+	const fixed = msg({ additional: [opt([[12, []]])] }).length;
+	for (const over of [0, 3, 4, 5]) {
+		const n = conns[0]?.frames.length ?? 0;
+		const p = pool.query(msg({ additional: [opt([[12,
+		    new Array(65535 - over - fixed).fill(0)]])] }));
+		await flush();
+		assert.equal(conns[0].frames.length, n + 1);
+		assert.equal(conns[0].frames[n].length, over < 4 ?
+		    65535 - over : 65535 - over + 4);
+		conns[0].answer(n);
+		await p;
+	}
+});
+
+test("a compressed question answered uncompressed is the same", async () => {
+	const { pool, conns } = setup();
+	/* The name is a pointer to a zero octet of the header. */
+	const odd = Uint8Array.from([0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+	    0xc0, 4, 0, 1, 0, 1]);
+	const a = pool.query(odd);
+	await flush();
+	const b = pool.query(q());
+	await flush();
+	const f = conns[0].frames[0];
+	conns[0].send(reply(Uint8Array.from([f[0], f[1], 1, 0, 0, 1, 0, 0, 0, 0,
+	    0, 0, 0, 0, 1, 0, 1])));
+	conns[0].answer(1);
+	await Promise.all([a, b]);
+	assert.equal(conns[0].closed, false);
+});
+
+test("an answer to the wrong question fails its own query only", async () => {
+	const { pool, conns } = setup();
+	const a = rejects(pool.query(q("a.example.org")), "origin");
+	await flush();
+	const b = pool.query(q("b.example.org"));
+	await flush();
+	const f = conns[0].frames[0];
+	conns[0].send(reply(msg({ id: (f[0] << 8) | f[1],
+	    qname: "c.example.org" })));
+	await flush();
+	assert.equal(conns[0].closed, true);
+	await a;
+	/* The other goes to a new session, without the first. */
+	assert.equal(conns[1].frames.length, 1);
+	conns[1].answer(0);
+	await b;
+});
+
+test("queries let go together keep to perSession", async () => {
+	const { pool, conns } = setup({ perSession: 2, sessions: 3 });
+	const all = Array.from({ length: 6 }, (_, i) =>
+	    pool.query(q(`q${i}.example.org`)));
+	for (let i = 0; i < 6; i++)
+		await flush();
+	assert.deepEqual(conns.map((c) => c.frames.length), [2, 2, 2]);
+	for (const c of conns)
+		for (let i = 0; i < 2; i++)
+			c.answer(i);
+	await Promise.all(all);
+	assert.equal(pool.size, 3);
 });

@@ -106,6 +106,8 @@ class Session {
 	conn: Conn | undefined;
 	opening: Promise<void> | undefined;
 	pending = new Map<number, Pending>();
+	/* Queries that have been given this session but are not sent yet. */
+	reserved = 0;
 	/* IDs whose queries timed out: reserved until the session closes. */
 	expired = new Set<number>();
 	buf = new Uint8Array(0);
@@ -123,7 +125,7 @@ class Session {
 	}
 
 	get inFlight(): number {
-		return this.pending.size;
+		return this.pending.size + this.reserved;
 	}
 }
 
@@ -223,11 +225,22 @@ export class Pool {
 		return !s.closed && !s.draining && s.inFlight < this.o.perSession;
 	}
 
+	/*
+	 * Counts the query about to be sent at once: the sender runs only
+	 * after others may have looked for a place too.
+	 */
+	private reserve(s: Session): Session {
+		s.reserved++;
+		return s;
+	}
+
+	/* A session with a place reserved on it, which send() takes up. */
 	private async pick(): Promise<Session> {
 		const open = this.sessions.filter((s) => s.conn !== undefined &&
 		    this.usable(s));
 		if (open.length > 0)
-			return open.reduce((a, b) => b.inFlight < a.inFlight ? b : a);
+			return this.reserve(open.reduce((a, b) =>
+			    b.inFlight < a.inFlight ? b : a));
 		/* One session opens at a time; others wait for it, a few. */
 		const opening = this.sessions.find((s) => s.opening !== undefined &&
 		    !s.closed);
@@ -242,7 +255,7 @@ export class Pool {
 			}
 			if (!this.usable(opening))
 				return this.pick();
-			return opening;
+			return this.reserve(opening);
 		}
 		const live = this.sessions.filter((s) => !s.closed &&
 		    !s.draining).length;
@@ -307,7 +320,7 @@ export class Pool {
 		if (s.closed || s.conn === undefined)
 			throw new PoolError("origin", "the origin closed the " +
 			    "connection at once");
-		return s;
+		return this.reserve(s);
 	}
 
 	private freshId(s: Session): number {
@@ -320,6 +333,7 @@ export class Pool {
 
 	private send(s: Session, q: Uint8Array, retried: boolean):
 	    Promise<Uint8Array> {
+		s.reserved--;
 		const sent = setId(q, this.freshId(s));
 		const qid = id(sent);
 		this.clock.clear(s.idleTimer);
@@ -373,7 +387,20 @@ export class Pool {
 			if (s.expired.has(mid))
 				continue;	/* a late answer to a query given up on */
 			const p = s.pending.get(mid);
-			if (p === undefined || matches(p.sent, m) !== null) {
+			if (p !== undefined && matches(p.sent, m) !== null) {
+				/*
+				 * Its own query fails, and is not tried again: on
+				 * another session it could take the queries there
+				 * down with it as well.
+				 */
+				s.pending.delete(mid);
+				this.clock.clear(p.timer);
+				p.reject(new PoolError("origin", "the origin's " +
+				    "answer did not match the query"));
+				this.close(s, "bad");
+				return;
+			}
+			if (p === undefined) {
 				/* An answer to nothing we asked: trust nothing here. */
 				this.close(s, "bad");
 				return;

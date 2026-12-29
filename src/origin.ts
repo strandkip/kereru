@@ -28,7 +28,7 @@ import type { Address, Lookaside } from "./config.ts";
 import { ORIGIN_CONNECTIONS, ORIGIN_TIMEOUT_MS, ORIGIN_TRIES } from
     "./limits.ts";
 import { HEADER, id, isResponse, opcode, qdcount, questionBytes, rcode,
-    setId } from "./msg.ts";
+    sameQuestion, setId } from "./msg.ts";
 import type { Transport } from "./transport.ts";
 
 export class OriginError extends Error {
@@ -52,16 +52,19 @@ export class RateLimited extends Error {
  */
 export type Admit = () => Promise<boolean>;
 
-/* Connections open from this isolate. */
-let open = 0;
+/*
+ * Connections open, or about to be, from this isolate to each origin,
+ * so that a slow origin holds up no queries but its own.
+ */
+const open = new Map<string, number>();
 
-export function openConnections(): number {
-	return open;
+export function openConnections(origin: string): number {
+	return open.get(origin) ?? 0;
 }
 
 /*
  * Whether an answer belongs to the query sent: QR set, the same ID and
- * opcode, and the same question byte for byte. An origin may answer a
+ * opcode, and the same question. An origin may answer a
  * query it could not handle with an error and no question; that is
  * accepted too.
  */
@@ -79,11 +82,8 @@ export function matches(sent: Uint8Array, got: Uint8Array): string | null {
 		return null;
 	if (qdcount(got) === 0 && rcode(got) !== 0)
 		return null;
-	if (qdcount(got) !== 1 || got.length < HEADER + q.length)
+	if (qdcount(got) !== 1 || !sameQuestion(sent, got))
 		return "answer has a different question";
-	for (let i = 0; i < q.length; i++)
-		if (got[HEADER + i] !== q[i])
-			return "answer has a different question";
 	return null;
 }
 
@@ -103,26 +103,34 @@ function shuffled(a: Address[], t: Transport): Address[] {
  */
 export type Send = (a: Address, query: Uint8Array) => Promise<Uint8Array>;
 
-/* Option A: a new connection for every query. */
-export function perQuery(t: Transport, admit: Admit = async () => true,
+/* Option A: a new connection to the origin for every query. */
+export function perQuery(t: Transport, origin: string, admit: Admit = async () => true,
     onConnect: () => void = () => {}): Send {
 	return async (a, query) => {
-		if (open >= ORIGIN_CONNECTIONS)
+		if (openConnections(origin) >= ORIGIN_CONNECTIONS)
 			throw new OriginError("too many origin connections");
-		if (!(await admit()))
-			throw new RateLimited("the origin's connection limit is " +
-			    "reached");
 		const sent = setId(query, t.random16());
-		onConnect();
-		open++;
 		let got: Uint8Array;
+		/* Counted before anything is awaited: others are checking too. */
+		open.set(origin, openConnections(origin) + 1);
 		try {
-			got = await t.tcp(a.address, a.port, sent, ORIGIN_TIMEOUT_MS);
-		} catch (e) {
-			throw new OriginError(e instanceof Error ? e.message :
-			    String(e));
+			if (!(await admit()))
+				throw new RateLimited("the origin's connection limit " +
+				    "is reached");
+			onConnect();
+			try {
+				got = await t.tcp(a.address, a.port, sent,
+				    ORIGIN_TIMEOUT_MS);
+			} catch (e) {
+				throw new OriginError(e instanceof Error ? e.message :
+				    String(e));
+			}
 		} finally {
-			open--;
+			const n = openConnections(origin) - 1;
+			if (n > 0)
+				open.set(origin, n);
+			else
+				open.delete(origin);
 		}
 		const bad = matches(sent, got);
 		if (bad !== null)
@@ -140,7 +148,7 @@ export function perQuery(t: Transport, admit: Admit = async () => true,
  * address gave a good answer.
  */
 export async function forward(t: Transport, la: Lookaside,
-    query: Uint8Array, send: Send = perQuery(t)): Promise<Uint8Array> {
+    query: Uint8Array, send: Send = perQuery(t, la.origin)): Promise<Uint8Array> {
 	const tries = shuffled(la.addresses, t).slice(0, ORIGIN_TRIES);
 	const why: string[] = [];
 	for (const a of tries) {

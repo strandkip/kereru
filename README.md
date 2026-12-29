@@ -60,7 +60,8 @@ lookaside names, each a custom domain. The design, and why, is in
 
 ## Limits
 
-- 600 queries a minute per client address; over that, HTTP 429.
+- 600 queries a minute per client, an IPv4 address or an IPv6 /64;
+  over that, HTTP 429. The same goes for views of the pages.
 - New connections to each origin, a configured number a second across
   the whole service (`connectionsPerSecond`, default 100); over that,
   HTTP 429 with `Retry-After: 1`, so that resolvers fall back to
@@ -92,7 +93,8 @@ for an HTTP cache in between. The front page lists those in force.
 
 Nothing is kept. No queries, answers or addresses are logged or
 stored: Workers Logs are off and nothing is written anywhere. A rate
-limiter counts queries per client address for a minute, and counters
+limiter counts requests per client, an IPv4 address or an IPv6 /64, for a
+minute, and counters
 in memory total the service's queries per hour and each origin's
 connections per second, and pool objects count their connections and
 the queries on them. For the front page's graphs, one object stores

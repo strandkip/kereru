@@ -472,6 +472,46 @@ export function questionBytes(b: Uint8Array): Uint8Array | undefined {
 	}
 }
 
+/*
+ * The type the question asks for, if the message has exactly one,
+ * whatever follows it: a name server may answer a query that has
+ * octets after its last record, so a check on the type must not be
+ * put off by them.
+ */
+export function questionType(b: Uint8Array): number | undefined {
+	try {
+		if (qdcount(b) !== 1)
+			return undefined;
+		return u16(b, skipName(b, HEADER));
+	} catch {
+		return undefined;
+	}
+}
+
+/*
+ * Whether an answer's question is the one sent. Byte for byte will do
+ * unless the query's name was compressed, which a name server may
+ * undo when it repeats the question: then the names are compared.
+ */
+export function sameQuestion(sent: Uint8Array, got: Uint8Array): boolean {
+	try {
+		const s = skipName(sent, HEADER), g = skipName(got, HEADER);
+		if (s + 4 > sent.length || g + 4 > got.length)
+			return false;
+		for (let i = 0; i < 4; i++)
+			if (sent[s + i] !== got[g + i])
+				return false;
+		if (s !== g)
+			return readName(sent, HEADER) === readName(got, HEADER);
+		for (let i = HEADER; i < s; i++)
+			if (sent[i] !== got[i])
+				return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /* A query for one name and type, RD clear, with EDNS and the DO bit. */
 export function buildQuery(name: string, type: number, qid: number,
     rd = true): Uint8Array {
@@ -599,6 +639,8 @@ export function addressAnswers(b: Uint8Array, owner: string, type: number):
  * query that had none. Anything it cannot walk is returned unchanged.
  */
 export function addKeepalive(b: Uint8Array): Uint8Array {
+	if (b.length + 4 > MAX_MESSAGE)
+		return b;
 	try {
 		const l = layout(b);
 		if (l.opt === undefined)
