@@ -51,6 +51,7 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: production
     concurrency: deploy
     steps:
       - uses: actions/checkout@v5
